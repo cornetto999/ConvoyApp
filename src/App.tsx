@@ -6,6 +6,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { AuthProvider } from "@/contexts/AuthContext";
 import Index from "./pages/Index";
 import Auth from "./pages/Auth";
+import ResetPassword from "./pages/ResetPassword";
 import ConvoyDashboard from "./pages/ConvoyDashboard";
 import ConvoyMap from "./pages/ConvoyMap";
 import ConvoyAlerts from "./pages/ConvoyAlerts";
@@ -25,6 +26,7 @@ const App = () => (
           <Routes>
             <Route path="/" element={<Index />} />
             <Route path="/login" element={<Auth />} />
+            <Route path="/reset-password" element={<ResetPassword />} />
             <Route path="/~oauth/initiate" element={<OAuthBridge />} />
             <Route path="/~oauth/complete" element={<OAuthBridge />} />
             <Route path="/map-examples" element={<MapExamples />} />

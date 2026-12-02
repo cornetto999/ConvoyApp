@@ -35,7 +35,7 @@ import { Eye, EyeOff } from "lucide-react";
 
 const LOCATION_PROMPT_SEEN_KEY = "convoy.location_prompt_seen";
 const RESEND_COOLDOWN_MS = 60_000;
-type AuthMode = "sign-in" | "sign-up" | "resend";
+type AuthMode = "sign-in" | "sign-up" | "resend" | "forgot-password";
 
 function getAuthFormError(error: unknown, mode: AuthMode) {
   const code = isAuthError(error) ? error.code : undefined;
@@ -45,7 +45,7 @@ function getAuthFormError(error: unknown, mode: AuthMode) {
     case "email_not_confirmed":
       return "Verify your email before signing in. You can request a new link below.";
     case "email_address_not_authorized":
-      return "This email can't receive a verification link right now. The app's email service is limited to approved test addresses.";
+      return "This email can't receive an email link right now. The app's email service is limited to approved test addresses.";
     case "over_email_send_rate_limit":
       return "The email sending limit was reached. Wait before requesting another link.";
     case "over_request_rate_limit":
@@ -53,17 +53,23 @@ function getAuthFormError(error: unknown, mode: AuthMode) {
   }
 
   if (/error sending .*email/i.test(message)) {
-    return "The email service couldn't send a verification link. Try again later.";
+    return "The email service couldn't send an email link. Try again later.";
   }
 
+  if (mode === "forgot-password") return message || "Couldn't request a password reset link. Try again.";
   if (mode === "resend") return "Couldn't request a new verification link. Try again.";
   return message || "Authentication failed. Try again.";
 }
 
 export default function Auth() {
-  const [mode, setMode] = useState<AuthMode>("sign-in");
+  const location = useLocation();
+  const [mode, setMode] = useState<AuthMode>(() =>
+    new URLSearchParams(location.search).get("mode") === "forgot-password" ? "forgot-password" : "sign-in",
+  );
   const isLogin = mode === "sign-in";
   const isResend = mode === "resend";
+  const isForgotPassword = mode === "forgot-password";
+  const isEmailRequest = isResend || isForgotPassword;
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -78,7 +84,6 @@ export default function Auth() {
   const [requestingLocation, setRequestingLocation] = useState(false);
   const { signIn, signUp, resendVerification, user } = useAuth();
   const navigate = useNavigate();
-  const location = useLocation();
   const resendCoolingDown = resendCooldownEmail === email.trim().toLowerCase();
 
   const markLocationPromptSeen = () => {
@@ -222,14 +227,21 @@ export default function Auth() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting || (isResend && resendCoolingDown)) return;
+    if (submitting || (isEmailRequest && resendCoolingDown)) return;
     const address = email.trim();
     setAuthError(null);
     setSubmitting(true);
     try {
-      if (isResend) {
+      if (isEmailRequest) {
         setResendRequested(false);
-        await resendVerification(address);
+        if (isForgotPassword) {
+          const { error } = await supabase.auth.resetPasswordForEmail(address, {
+            redirectTo: new URL("/reset-password", window.location.origin).href,
+          });
+          if (error) throw error;
+        } else {
+          await resendVerification(address);
+        }
         setResendCooldownEmail(address.toLowerCase());
         setResendRequested(true);
       } else if (isLogin) {
@@ -291,10 +303,12 @@ export default function Auth() {
           <Card className="border-border/50 shadow-lg">
             <CardHeader className="space-y-1 pb-4">
               <CardTitle className="text-xl">
-                {isResend ? "Resend verification email" : isLogin ? "Sign in" : "Create account"}
+                {isForgotPassword ? "Forgot password?" : isResend ? "Resend verification email" : isLogin ? "Sign in" : "Create account"}
               </CardTitle>
               <CardDescription>
-                {isResend
+                {isForgotPassword
+                  ? "Enter your email to request a password reset link."
+                  : isResend
                   ? "Enter the email address you used to create your account."
                   : isLogin
                     ? "Enter your credentials to access your convoys"
@@ -302,7 +316,7 @@ export default function Auth() {
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              {!isResend && (
+              {!isEmailRequest && (
                 <div className="space-y-4">
                   {/* Social logins */}
                   <div className="grid grid-cols-2 gap-3">
@@ -376,7 +390,7 @@ export default function Auth() {
                     required
                   />
                 </div>
-                {!isResend && (
+                {!isEmailRequest && (
                   <div className="space-y-2">
                     <Label htmlFor="password">Password</Label>
                     <div className="relative">
@@ -404,14 +418,16 @@ export default function Auth() {
                   </div>
                 )}
                 {authError && <p role="alert" className="text-sm text-destructive">{authError}</p>}
-                {isResend && resendRequested && (
+                {isEmailRequest && resendRequested && (
                   <p role="status" className="text-sm text-muted-foreground">
-                    If this address has an unverified account, look for a new link in your inbox or spam folder.
+                    {isForgotPassword
+                      ? "If an account exists for this email, look for a password reset link in your inbox or spam folder."
+                      : "If this address has an unverified account, look for a new link in your inbox or spam folder."}
                   </p>
                 )}
-                <Button type="submit" className="w-full" disabled={submitting || (isResend && resendCoolingDown)}>
-                  {isResend
-                    ? submitting ? "Requesting link..." : resendCoolingDown ? "Try again in a minute" : "Request verification link"
+                <Button type="submit" className="w-full" disabled={submitting || (isEmailRequest && resendCoolingDown)}>
+                  {isEmailRequest
+                    ? submitting ? "Requesting link..." : resendCoolingDown ? "Try again in a minute" : isForgotPassword ? "Send reset link" : "Request verification link"
                     : submitting ? "Loading..." : isLogin ? "Sign In" : "Create Account"}
                 </Button>
               </form>
@@ -431,6 +447,16 @@ export default function Auth() {
                     type="button"
                     className="text-sm font-medium text-primary hover:underline"
                     disabled={submitting}
+                    onClick={() => switchMode("forgot-password")}
+                  >
+                    Forgot password?
+                  </button>
+                )}
+                {isLogin && (
+                  <button
+                    type="button"
+                    className="text-sm font-medium text-primary hover:underline"
+                    disabled={submitting}
                     onClick={() => switchMode("resend")}
                   >
                     Resend verification email
@@ -444,7 +470,7 @@ export default function Auth() {
                 >
                   {isLogin
                     ? "Don't have an account? Sign up"
-                    : isResend
+                    : isEmailRequest
                       ? "Back to sign in"
                       : "Already have an account? Sign in"}
                 </button>
