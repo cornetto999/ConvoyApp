@@ -1,29 +1,20 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
-import { AuthApiError, type Session, type User } from "@supabase/supabase-js";
+import { type Session, type User } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
 import type { Profile } from "@/types/convoy";
-
-type SignUpResult = {
-  requiresEmailVerification: boolean;
-  email: string;
-};
+import { normalizeEmailAddress } from "@/lib/email";
 
 interface AuthContextType {
   session: Session | null;
   user: User | null;
   profile: Profile | null;
   loading: boolean;
-  signUp: (email: string, password: string, displayName: string) => Promise<SignUpResult>;
+  signUp: (email: string, password: string, displayName: string) => Promise<void>;
   signIn: (email: string, password: string) => Promise<void>;
-  resendVerification: (email: string) => Promise<void>;
   signOut: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
-
-function getVerificationRedirect() {
-  return new URL("/login?verified=1", window.location.origin).href;
-}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
@@ -100,11 +91,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signUp = async (email: string, password: string, displayName: string) => {
     const { data, error } = await supabase.auth.signUp({
-      email,
+      email: normalizeEmailAddress(email),
       password,
       options: {
         data: { display_name: displayName },
-        emailRedirectTo: getVerificationRedirect(),
       },
     });
 
@@ -112,33 +102,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       throw error;
     }
 
-    const requiresEmailVerification = !data.user?.email_confirmed_at;
-    if (requiresEmailVerification && data.session) {
-      await supabase.auth.signOut();
+    if (!data.session) {
+      throw new Error("Account creation couldn't finish. Please contact support or try signing in if you already have an account.");
     }
-
-    return {
-      requiresEmailVerification,
-      email,
-    };
-  };
-
-  const resendVerification = async (email: string) => {
-    const { error } = await supabase.auth.resend({
-      type: "signup",
-      email,
-      options: { emailRedirectTo: getVerificationRedirect() },
-    });
-    if (error) throw error;
   };
 
   const signIn = async (email: string, password: string) => {
-    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+    const { error } = await supabase.auth.signInWithPassword({ email: normalizeEmailAddress(email), password });
     if (error) throw error;
-    if (!data.user?.email_confirmed_at) {
-      await supabase.auth.signOut();
-      throw new AuthApiError("Email not confirmed", 400, "email_not_confirmed");
-    }
   };
 
   const signOut = async () => {
@@ -147,7 +118,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ session, user, profile, loading, signUp, signIn, resendVerification, signOut }}>
+    <AuthContext.Provider value={{ session, user, profile, loading, signUp, signIn, signOut }}>
       {children}
     </AuthContext.Provider>
   );

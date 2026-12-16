@@ -32,10 +32,11 @@ import { toast } from "sonner";
 import { Navigation, Route, Users, Zap } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Eye, EyeOff } from "lucide-react";
+import { emailAddressSchema } from "@/lib/email";
 
 const LOCATION_PROMPT_SEEN_KEY = "convoy.location_prompt_seen";
-const RESEND_COOLDOWN_MS = 60_000;
-type AuthMode = "sign-in" | "sign-up" | "resend" | "forgot-password";
+const RESET_COOLDOWN_MS = 60_000;
+type AuthMode = "sign-in" | "sign-up" | "forgot-password";
 
 function getAuthFormError(error: unknown, mode: AuthMode) {
   const code = isAuthError(error) ? error.code : undefined;
@@ -43,7 +44,7 @@ function getAuthFormError(error: unknown, mode: AuthMode) {
 
   switch (code) {
     case "email_not_confirmed":
-      return "Verify your email before signing in. You can request a new link below.";
+      return "This account is not ready to sign in. Please contact support.";
     case "email_address_not_authorized":
       return "This email can't receive an email link right now. The app's email service is limited to approved test addresses.";
     case "over_email_send_rate_limit":
@@ -57,7 +58,6 @@ function getAuthFormError(error: unknown, mode: AuthMode) {
   }
 
   if (mode === "forgot-password") return message || "Couldn't request a password reset link. Try again.";
-  if (mode === "resend") return "Couldn't request a new verification link. Try again.";
   return message || "Authentication failed. Try again.";
 }
 
@@ -67,9 +67,7 @@ export default function Auth() {
     new URLSearchParams(location.search).get("mode") === "forgot-password" ? "forgot-password" : "sign-in",
   );
   const isLogin = mode === "sign-in";
-  const isResend = mode === "resend";
   const isForgotPassword = mode === "forgot-password";
-  const isEmailRequest = isResend || isForgotPassword;
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -77,14 +75,16 @@ export default function Auth() {
   const [showPassword, setShowPassword] = useState(false);
   const [locationPromptOpen, setLocationPromptOpen] = useState(false);
   const [locationPromptMessage, setLocationPromptMessage] = useState<string | null>(null);
-  const [verificationEmail, setVerificationEmail] = useState<string | null>(null);
-  const [resendCooldownEmail, setResendCooldownEmail] = useState<string | null>(null);
-  const [resendRequested, setResendRequested] = useState(false);
+  const [emailTouched, setEmailTouched] = useState(false);
+  const [resetCooldownEmail, setResetCooldownEmail] = useState<string | null>(null);
+  const [resetRequested, setResetRequested] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [requestingLocation, setRequestingLocation] = useState(false);
-  const { signIn, signUp, resendVerification, user } = useAuth();
+  const { signIn, signUp } = useAuth();
   const navigate = useNavigate();
-  const resendCoolingDown = resendCooldownEmail === email.trim().toLowerCase();
+  const emailResult = emailAddressSchema.safeParse(email);
+  const emailError = emailTouched && !emailResult.success ? emailResult.error.issues[0].message : null;
+  const resetCoolingDown = resetCooldownEmail === email.trim().toLowerCase();
 
   const markLocationPromptSeen = () => {
     if (typeof window === "undefined") return;
@@ -195,31 +195,15 @@ export default function Auth() {
   };
 
   useEffect(() => {
-    const params = new URLSearchParams(location.search);
-    if (params.get("verified") !== "1") return;
-
-    const fragment = new URLSearchParams(location.hash.slice(1));
-    const errorCode = params.get("error_code") ?? fragment.get("error_code");
-    if (errorCode || params.has("error") || fragment.has("error")) {
-      setMode("resend");
-      setAuthError(errorCode === "otp_expired"
-        ? "That verification link has expired. Request a new one."
-        : "That verification link couldn't be used. Request a new one.");
-      navigate("/login", { replace: true });
-    } else if (user?.email_confirmed_at) {
-      navigate("/", { replace: true });
-    }
-  }, [location.hash, location.search, navigate, user?.email_confirmed_at]);
-
-  useEffect(() => {
-    if (!resendCooldownEmail) return;
-    const timeout = window.setTimeout(() => setResendCooldownEmail(null), RESEND_COOLDOWN_MS);
+    if (!resetCooldownEmail) return;
+    const timeout = window.setTimeout(() => setResetCooldownEmail(null), RESET_COOLDOWN_MS);
     return () => window.clearTimeout(timeout);
-  }, [resendCooldownEmail]);
+  }, [resetCooldownEmail]);
 
   const switchMode = (nextMode: AuthMode) => {
     setAuthError(null);
-    setResendRequested(false);
+    setEmailTouched(false);
+    setResetRequested(false);
     setPassword("");
     setShowPassword(false);
     setMode(nextMode);
@@ -227,36 +211,27 @@ export default function Auth() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting || (isEmailRequest && resendCoolingDown)) return;
-    const address = email.trim();
+    if (submitting || (isForgotPassword && resetCoolingDown)) return;
+    setEmailTouched(true);
+    if (!emailResult.success) return;
+    const address = emailResult.data;
     setAuthError(null);
     setSubmitting(true);
     try {
-      if (isEmailRequest) {
-        setResendRequested(false);
-        if (isForgotPassword) {
-          const { error } = await supabase.auth.resetPasswordForEmail(address, {
-            redirectTo: new URL("/reset-password", window.location.origin).href,
-          });
-          if (error) throw error;
-        } else {
-          await resendVerification(address);
-        }
-        setResendCooldownEmail(address.toLowerCase());
-        setResendRequested(true);
+      if (isForgotPassword) {
+        setResetRequested(false);
+        const { error } = await supabase.auth.resetPasswordForEmail(address, {
+          redirectTo: new URL("/reset-password", window.location.origin).href,
+        });
+        if (error) throw error;
+        setResetCooldownEmail(address.toLowerCase());
+        setResetRequested(true);
       } else if (isLogin) {
         await signIn(address, password);
-        setVerificationEmail(null);
         toast.success("Welcome back!");
         await finishAuth();
       } else {
-        const result = await signUp(address, password, displayName);
-        if (result.requiresEmailVerification) {
-          switchMode("sign-in");
-          setVerificationEmail(result.email);
-          return;
-        }
-
+        await signUp(address, password, displayName);
         toast.success("Account created!");
         await finishAuth();
       }
@@ -303,20 +278,18 @@ export default function Auth() {
           <Card className="border-border/50 shadow-lg">
             <CardHeader className="space-y-1 pb-4">
               <CardTitle className="text-xl">
-                {isForgotPassword ? "Forgot password?" : isResend ? "Resend verification email" : isLogin ? "Sign in" : "Create account"}
+                {isForgotPassword ? "Forgot password?" : isLogin ? "Sign in" : "Create account"}
               </CardTitle>
               <CardDescription>
                 {isForgotPassword
                   ? "Enter your email to request a password reset link."
-                  : isResend
-                  ? "Enter the email address you used to create your account."
                   : isLogin
                     ? "Enter your credentials to access your convoys"
-                    : "Set up your profile and verify your email to sign in."}
+                    : "Enter your details to get started."}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              {!isEmailRequest && (
+              {!isForgotPassword && (
                 <div className="space-y-4">
                   {/* Social logins */}
                   <div className="grid grid-cols-2 gap-3">
@@ -383,14 +356,22 @@ export default function Auth() {
                     onChange={(e) => {
                       setEmail(e.target.value);
                       setAuthError(null);
-                      setResendRequested(false);
+                      setResetRequested(false);
                     }}
+                    onBlur={() => setEmailTouched(true)}
+                    aria-invalid={Boolean(emailError)}
+                    aria-describedby={emailError ? "email-error" : mode === "sign-up" ? "email-hint" : undefined}
                     autoComplete="email"
                     disabled={submitting}
                     required
                   />
+                  {emailError ? (
+                    <p id="email-error" role="alert" className="text-sm text-destructive">{emailError}</p>
+                  ) : mode === "sign-up" ? (
+                    <p id="email-hint" className="text-xs text-muted-foreground">Use an email address you can access for password recovery.</p>
+                  ) : null}
                 </div>
-                {!isEmailRequest && (
+                {!isForgotPassword && (
                   <div className="space-y-2">
                     <Label htmlFor="password">Password</Label>
                     <div className="relative">
@@ -418,29 +399,18 @@ export default function Auth() {
                   </div>
                 )}
                 {authError && <p role="alert" className="text-sm text-destructive">{authError}</p>}
-                {isEmailRequest && resendRequested && (
+                {isForgotPassword && resetRequested && (
                   <p role="status" className="text-sm text-muted-foreground">
-                    {isForgotPassword
-                      ? "If an account exists for this email, look for a password reset link in your inbox or spam folder."
-                      : "If this address has an unverified account, look for a new link in your inbox or spam folder."}
+                    If an account exists for this email, look for a password reset link in your inbox or spam folder.
                   </p>
                 )}
-                <Button type="submit" className="w-full" disabled={submitting || (isEmailRequest && resendCoolingDown)}>
-                  {isEmailRequest
-                    ? submitting ? "Requesting link..." : resendCoolingDown ? "Try again in a minute" : isForgotPassword ? "Send reset link" : "Request verification link"
+                <Button type="submit" className="w-full" disabled={submitting || (isForgotPassword && resetCoolingDown)}>
+                  {isForgotPassword
+                    ? submitting ? "Requesting link..." : resetCoolingDown ? "Try again in a minute" : "Send reset link"
                     : submitting ? "Loading..." : isLogin ? "Sign In" : "Create Account"}
                 </Button>
               </form>
 
-              {isLogin && verificationEmail?.toLowerCase() === email.trim().toLowerCase() && (
-                <div role="status" className="rounded-lg border border-primary/20 bg-primary/5 px-4 py-3 text-sm">
-                  <p className="font-medium text-foreground">Verify your email first</p>
-                  <p className="mt-1 text-muted-foreground">
-                    Check the inbox and spam folder for <span className="font-medium text-foreground">{verificationEmail}</span>.
-                    Open the verification link, then sign in here.
-                  </p>
-                </div>
-              )}
               <div className="flex flex-col items-center gap-3 text-center">
                 {isLogin && (
                   <button
@@ -452,16 +422,6 @@ export default function Auth() {
                     Forgot password?
                   </button>
                 )}
-                {isLogin && (
-                  <button
-                    type="button"
-                    className="text-sm font-medium text-primary hover:underline"
-                    disabled={submitting}
-                    onClick={() => switchMode("resend")}
-                  >
-                    Resend verification email
-                  </button>
-                )}
                 <button
                   type="button"
                   className="text-sm text-muted-foreground hover:text-foreground transition-colors"
@@ -470,7 +430,7 @@ export default function Auth() {
                 >
                   {isLogin
                     ? "Don't have an account? Sign up"
-                    : isEmailRequest
+                    : isForgotPassword
                       ? "Back to sign in"
                       : "Already have an account? Sign in"}
                 </button>

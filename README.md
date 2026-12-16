@@ -1,5 +1,13 @@
 # Welcome My ConvoyApp
 
+## Account creation
+
+Signup checks the email address format and creates a signed-in session without a
+verification email. Format validation does not prove mailbox existence or ownership.
+In the hosted Supabase project's **Authentication → Sign In / Providers**, turn
+off **Confirm email** for this flow. The app reports an error instead of claiming
+signup succeeded if Supabase does not return a session.
+
 ## Password recovery
 
 The sign-in screen includes **Forgot password?**. Supabase sends the recovery email,
