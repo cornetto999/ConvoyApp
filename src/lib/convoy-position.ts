@@ -55,7 +55,7 @@ export function formatLiveSpeed(speed: number | null, stale = false) {
   return `${Number(speed.toFixed(1))} km/h`;
 }
 
-export function accuracyOutline({ lat, lng, accuracy }: ConvoyFix): [number, number][] {
+export function accuracyOutline({ lat, lng, accuracy }: Coordinate & { accuracy: number }): [number, number][] {
   const toRadians = Math.PI / 180;
   const latitude = lat * toRadians;
   const angle = Math.min(accuracy, 100_000) / 6_371_000;

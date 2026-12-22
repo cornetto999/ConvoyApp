@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LngLatBounds } from "maplibre-gl";
 import { useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
@@ -63,6 +63,8 @@ import {
 } from "@/components/ui/map";
 import type { Convoy, ConvoyMember, MemberLocation, Profile } from "@/types/convoy";
 import type { Tables } from "@/integrations/supabase/types";
+
+const ConvoyUrban = lazy(() => import("@/geomapperph/ConvoyUrban"));
 
 type MemberWithProfile = ConvoyMember & { profiles: Profile | null };
 type NamedCoordinate = Coordinate & { name: string };
@@ -268,7 +270,14 @@ function DestinationMarker({ label }: { label?: string }) {
   );
 }
 
-function ViewportHud({ viewport }: { viewport: MapViewport }) {
+function ViewportHud({ map }: { map: MapRef }) {
+  const [viewport, setViewport] = useState<MapViewport>(DEFAULT_VIEWPORT);
+  useEffect(() => {
+    const refresh = () => setViewport({ center: map.getCenter().toArray(), zoom: map.getZoom(), pitch: map.getPitch(), bearing: map.getBearing() });
+    refresh();
+    map.on("move", refresh);
+    return () => { map.off("move", refresh); };
+  }, [map]);
   return (
     <div className="bg-background/85 absolute top-3 left-3 z-20 flex max-w-[calc(100vw-2rem)] flex-wrap gap-x-3 gap-y-1 rounded-lg border px-3 py-2 font-mono text-[11px] shadow-lg backdrop-blur">
       <span>
@@ -324,7 +333,10 @@ export default function ConvoyMap() {
   const [plannerError, setPlannerError] = useState<string | null>(null);
   const [plannerMinimized, setPlannerMinimized] = useState(false);
   const [switchToLive, setSwitchToLive] = useState(false);
-  const [viewport, setViewport] = useState<MapViewport>(DEFAULT_VIEWPORT);
+  const [perspective, setPerspective] = useState<"initial" | "2d" | "3d">("initial");
+  const is3D = perspective === "3d";
+  const originalBearing = useRef(0);
+  const [tripDetails, setTripDetails] = useState(false);
   const [mapInstance, setMapInstance] = useState<MapRef | null>(null);
   const [mapReady, setMapReady] = useState(false);
   const [cameraMode, setCameraMode] = useState<"overview" | "free" | "follow">("overview");
@@ -771,13 +783,13 @@ export default function ConvoyMap() {
     }
   };
 
-  const focusRouteIn3D = (origin: Coordinate | null, target: Coordinate | null, follow = false) => {
+  const focusRoute = (origin: Coordinate | null, target: Coordinate | null, follow = false) => {
     if (!origin || !mapInstance) return;
     setCameraMode(follow ? "follow" : "free");
     mapInstance.easeTo({
       center: [origin.lng, origin.lat],
       zoom: Math.max(mapInstance.getZoom(), target ? 16 : 15),
-      pitch: 60,
+      pitch: is3D ? 55 : 0,
       bearing: target ? getBearingDegrees(origin, target) : mapInstance.getBearing(),
       duration: 1200,
     });
@@ -984,7 +996,7 @@ export default function ConvoyMap() {
     setRouteOrigin(currentOrigin);
     if (!currentOrigin) return;
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    focusRouteIn3D(currentOrigin, target, originMode === "live");
+    focusRoute(currentOrigin, target, originMode === "live");
     setPlannerMinimized(true);
   };
 
@@ -1003,8 +1015,8 @@ export default function ConvoyMap() {
       mapInstance.easeTo({
         center: points[0],
         zoom: 14,
-        bearing: 0,
-        pitch: 0,
+        bearing: is3D ? mapInstance.getBearing() : 0,
+        pitch: is3D ? mapInstance.getPitch() : 0,
         duration: 700,
       });
       return;
@@ -1017,11 +1029,11 @@ export default function ConvoyMap() {
     mapInstance.fitBounds(bounds, {
       duration: 900,
       maxZoom: 15,
-      bearing: 0,
-      pitch: 0,
+      bearing: is3D ? mapInstance.getBearing() : 0,
+      pitch: is3D ? mapInstance.getPitch() : 0,
       padding: { top: 140, right: 45, bottom: 90, left: 45 },
     });
-  }, [mapInstance]);
+  }, [mapInstance, is3D]);
 
   useEffect(() => {
     if (!mapReady || cameraMode !== "overview" || pinTarget || !destination) return;
@@ -1083,12 +1095,34 @@ export default function ConvoyMap() {
   };
 
   const visibleDestination = selectedDestination ?? destination;
-  const handle3DView = () => focusRouteIn3D(plannedOrigin, visibleDestination, originMode === "live");
+  const handle3DView = () => {
+    if (!mapInstance) return;
+    if (!is3D) {
+      originalBearing.current = mapInstance.getBearing();
+      setPlannerMinimized(true);
+      setTripDetails(false);
+    }
+    setPerspective(is3D ? "2d" : "3d");
+    setCameraMode(current => current === "overview" ? "free" : current);
+    mapInstance.easeTo({
+      pitch: is3D ? 0 : 55,
+      bearing: is3D ? originalBearing.current : mapInstance.getBearing() - 24,
+      duration: 850,
+    });
+  };
+
+  const viewToggle = (className: string) => (
+    <Button size="sm" variant={is3D ? "secondary" : "outline"} className={className}
+      aria-pressed={is3D} disabled={!mapReady} onClick={handle3DView}>
+      <Mountain className="hidden size-4 min-[365px]:block" />{is3D ? "2D View" : "3D View"}
+    </Button>
+  );
 
   const handleResetView = () => {
     setCameraMode("free");
     const points = getRouteBoundsPoints(selectedRoute);
-    if (points.length) showRouteOverview(points);
+    if (is3D) mapInstance?.easeTo({ pitch: 55, bearing: -24, duration: 700 });
+    else if (points.length) showRouteOverview(points);
     else mapInstance?.easeTo({ pitch: 0, bearing: 0, duration: 700 });
   };
 
@@ -1130,7 +1164,7 @@ export default function ConvoyMap() {
             {showMembers ? "Hide Members" : "Members"}
           </Button>
         </div>
-        <div className="flex items-center gap-2 border-t border-border/70 px-4 py-2">
+        <div className="flex items-center gap-1 border-t border-border/70 px-2 py-2 sm:gap-2 sm:px-4 [&>button]:px-2 [&>button]:text-xs sm:[&>button]:px-3 sm:[&>button]:text-sm">
           <Button
             variant={mapViewMode === "members" ? "secondary" : "outline"}
             size="sm"
@@ -1145,6 +1179,7 @@ export default function ConvoyMap() {
           >
             Speed Clusters
           </Button>
+          {viewToggle("ml-auto gap-1")}
         </div>
       </header>
 
@@ -1156,8 +1191,7 @@ export default function ConvoyMap() {
             : "absolute inset-0"}
           center={DEFAULT_VIEWPORT.center}
           zoom={DEFAULT_VIEWPORT.zoom}
-          onViewportChange={setViewport}
-          maxPitch={60}
+          maxPitch={70}
         >
           {myLocation && <MapRoute coordinates={gpsOutline} color={liveFix ? "#3b82f6" : "#64748b"} width={2} opacity={0.55} interactive={false} />}
           {[...routeChoices.filter((choice) => choice !== selectedChoice), ...(selectedChoice ? [selectedChoice] : [])].map(({ route, id, color, shared }) => {
@@ -1343,17 +1377,31 @@ export default function ConvoyMap() {
             </MapMarker>
           )}
 
+          {viewToggle("absolute right-3 top-3 z-20 hidden gap-1 shadow-md convoy-fullscreen-view")}
+          {perspective !== "initial" && (
+            <Suspense fallback={null}>
+              <ConvoyUrban enabled={is3D} suspended={Boolean(pinTarget) || !plannerMinimized || showMembers}
+                onExplore={() => { setCameraMode("free"); setTripDetails(false); }} />
+            </Suspense>
+          )}
           <MapControls
             position="bottom-left"
             showZoom
-            showCompass
+            showCompass={!is3D}
             showFullscreen
           />
         </AppMap>
 
-        {!pinTarget && <ViewportHud viewport={viewport} />}
+        {!pinTarget && !is3D && mapInstance && <ViewportHud map={mapInstance} />}
+        {is3D && !pinTarget && plannerMinimized && (
+          <Button size="sm" variant="secondary" className="absolute top-24 left-3 z-20 shadow-md"
+            aria-expanded={tripDetails} onClick={() => setTripDetails(current => !current)}>
+            {tripDetails ? <ChevronUp /> : <ChevronDown />}Trip details
+          </Button>
+        )}
 
-        <div hidden={Boolean(pinTarget)} className="absolute left-3 top-20 z-20 flex max-h-[calc(100%-10rem)] max-w-[calc(100%-1.5rem)] flex-col items-start gap-2 overflow-y-auto [&[hidden]]:hidden">
+        <div hidden={Boolean(pinTarget) || (is3D && (!tripDetails || !plannerMinimized))}
+          style={is3D ? { top: "8.75rem" } : undefined} className="absolute left-3 top-20 z-20 flex max-h-[calc(100%-10rem)] max-w-[calc(100%-1.5rem)] flex-col items-start gap-2 overflow-y-auto [&[hidden]]:hidden">
           <div className="w-[min(360px,calc(100vw-1.5rem))] rounded-2xl border bg-card/95 p-3 shadow-lg backdrop-blur-md">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
@@ -1403,10 +1451,6 @@ export default function ConvoyMap() {
           </div>
 
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="secondary" onClick={handle3DView}>
-              <Mountain className="mr-1.5 h-4 w-4" />
-              3D View
-            </Button>
             <Button size="sm" variant="secondary" onClick={handleResetView}>
               <RotateCcw className="mr-1.5 h-4 w-4" />
               Reset
@@ -1498,7 +1542,7 @@ export default function ConvoyMap() {
             </button>
           ) : (
             <form
-              className="space-y-2 rounded-xl border bg-card/95 p-3 shadow-lg backdrop-blur-md"
+              className="max-h-[calc(100dvh-16rem)] space-y-2 overflow-y-auto rounded-xl border bg-card/95 p-3 shadow-lg backdrop-blur-md"
               onSubmit={(event) => {
                 event.preventDefault();
                 void handleApplyRouteSearch();
@@ -1513,6 +1557,7 @@ export default function ConvoyMap() {
                   variant="ghost"
                   size="icon"
                   className="h-8 w-8 shrink-0"
+                  aria-label="Minimize route planner"
                   onClick={() => setPlannerMinimized(true)}
                 >
                   <ChevronUp className="h-4 w-4" />

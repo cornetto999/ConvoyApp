@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import {
   Clock,
   Compass,
@@ -27,6 +27,8 @@ import {
   MarkerTooltip,
   useMap,
 } from "@/components/ui/map";
+
+const ConvoyUrban = lazy(() => import("@/geomapperph/ConvoyUrban"));
 
 const routeStart = { name: "Davao City Hall", lng: 125.6106, lat: 7.0684 };
 const routeEnd = { name: "Davao Airport", lng: 125.6467, lat: 7.1258 };
@@ -57,11 +59,6 @@ const extensionIdeas = [
     title: "Drawing tools",
     description: "Let users draw polygons, lines, or place markers for custom areas.",
     icon: Hand,
-  },
-  {
-    title: "3D buildings",
-    description: "Extrude building footprints for urban visualization and city planning views.",
-    icon: Mountain,
   },
   {
     title: "Animations",
@@ -341,6 +338,7 @@ function StandalonePopupExample() {
 
 function MapController() {
   const { map, isLoaded } = useMap();
+  const [enabled, setEnabled] = useState<boolean | null>(null);
   const [pitch, setPitch] = useState(0);
   const [bearing, setBearing] = useState(0);
 
@@ -361,17 +359,14 @@ function MapController() {
   }, [map, isLoaded]);
 
   const handle3DView = () => {
-    map?.easeTo({
-      pitch: 60,
-      bearing: -20,
-      duration: 1000,
-    });
+    setEnabled(!enabled);
+    map?.easeTo({ pitch: enabled ? 0 : 55, bearing: enabled ? 0 : -24, duration: 850 });
   };
 
   const handleReset = () => {
     map?.easeTo({
-      pitch: 0,
-      bearing: 0,
+      pitch: enabled ? 55 : 0,
+      bearing: enabled ? -24 : 0,
       duration: 1000,
     });
   };
@@ -379,11 +374,13 @@ function MapController() {
   if (!isLoaded) return null;
 
   return (
+    <>
+    {enabled !== null && <Suspense fallback={null}><ConvoyUrban enabled={enabled} /></Suspense>}
     <div className="absolute top-3 left-3 z-10 flex flex-col gap-2">
       <div className="flex gap-2">
         <Button size="sm" variant="secondary" onClick={handle3DView}>
           <Mountain className="mr-1.5 h-4 w-4" />
-          3D View
+          {enabled ? "2D View" : "3D View"}
         </Button>
         <Button size="sm" variant="secondary" onClick={handleReset}>
           <RotateCcw className="mr-1.5 h-4 w-4" />
@@ -395,6 +392,7 @@ function MapController() {
         <div>Bearing: {bearing}°</div>
       </div>
     </div>
+    </>
   );
 }
 
@@ -467,7 +465,7 @@ export default function MapExamplesSection({
       <div className="mt-6">
         <ExampleCard
           title="Advanced Usage Example"
-          description="Inspect and control pitch and bearing directly over Bukidnon."
+          description="Explore 3D buildings, streets and landmarks. Pan to any location or zoom in for detail."
           icon={Settings2}
         >
           <AdvancedUsageExample />

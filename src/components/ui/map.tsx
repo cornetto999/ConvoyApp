@@ -25,11 +25,7 @@ import {
   getGeolocationUnsupportedMessage,
 } from "@/lib/geolocation";
 import { cn } from "@/lib/utils";
-
-const defaultStyles = {
-  dark: "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
-  light: "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
-};
+import { defaultStyles } from "@/lib/map-styles";
 
 type Theme = "light" | "dark";
 
@@ -239,9 +235,8 @@ const Map = forwardRef<MapRef, MapProps>(function Map(
 
     const styleDataHandler = () => {
       clearStyleTimeout();
-      // Delay to ensure style is fully processed before allowing layer operations
-      // This is a workaround to avoid race conditions with the style loading
-      // else we have to force update every layer on setStyle change
+      // A style diff can emit styledata while removing overlays from the old
+      // style. Only style.load marks completion of the replacement basemap.
       styleTimeoutRef.current = setTimeout(() => {
         setIsStyleLoaded(true);
         if (projection) {
@@ -258,14 +253,14 @@ const Map = forwardRef<MapRef, MapProps>(function Map(
     };
 
     map.on("load", loadHandler);
-    map.on("styledata", styleDataHandler);
+    map.on("style.load", styleDataHandler);
     map.on("move", handleMove);
     setMapInstance(map);
 
     return () => {
       clearStyleTimeout();
       map.off("load", loadHandler);
-      map.off("styledata", styleDataHandler);
+      map.off("style.load", styleDataHandler);
       map.off("move", handleMove);
       map.remove();
       setIsLoaded(false);
@@ -832,15 +827,39 @@ function MapControls({
     setWaitingForLocation(false);
   }, [map, onLocate]);
 
-  const handleFullscreen = useCallback(() => {
+  const [expanded, setExpanded] = useState(false);
+  useEffect(() => {
+    if (!map || !expanded) return;
+    const container = map.getContainer();
+    const collapse = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setExpanded(false);
+    };
+    container.setAttribute("data-map-expanded", "");
+    document.addEventListener("keydown", collapse);
+    map.resize();
+    return () => {
+      document.removeEventListener("keydown", collapse);
+      container.removeAttribute("data-map-expanded");
+      if (map.style) map.resize();
+    };
+  }, [expanded, map]);
+
+  const handleFullscreen = useCallback(async () => {
     const container = map?.getContainer();
     if (!container) return;
-    if (document.fullscreenElement) {
-      document.exitFullscreen();
-    } else {
-      container.requestFullscreen();
+    if (expanded) return setExpanded(false);
+    if (document.fullscreenElement === container) {
+      await document.exitFullscreen();
+      return;
     }
-  }, [map]);
+    // On browsers without native fullscreen, fill the current tab instead.
+    try {
+      if (!document.fullscreenEnabled) return setExpanded(true);
+      await container.requestFullscreen();
+    } catch {
+      setExpanded(true);
+    }
+  }, [map, expanded]);
 
   return (
     <div

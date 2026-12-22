@@ -113,3 +113,21 @@
     font-family: 'JetBrains Mono', monospace;
   }
 }
+
+.maplibregl-popup-content:has(.convoy-urban-popup) {
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+}
+
+.maplibregl-map[data-map-expanded] {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  width: 100%;
+  height: 100dvh;
+}
+
+.maplibregl-map:is(:fullscreen, [data-map-expanded]) .convoy-fullscreen-view {
+  display: inline-flex;
+}
