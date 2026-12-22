@@ -104,7 +104,7 @@ describe("signup with email format validation", () => {
     await renderAuth();
     fireEvent.change(screen.getByLabelText("Email"), { target: { value: email } });
     fireEvent.change(screen.getByLabelText("Password", { exact: true }), { target: { value: "test-password" } });
-    fireEvent.click(screen.getByRole("button", { name: "Sign In", exact: true }));
+    fireEvent.click(screen.getByRole("button", { name: /^Sign In$/ }));
     expect(await screen.findByRole("heading", { name: "My convoys" })).toBeInTheDocument();
   });
 });
