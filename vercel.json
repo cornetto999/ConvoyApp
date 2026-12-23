@@ -1,7 +1,10 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
+    { "source": "/geomapperph", "destination": "/index.html" },
     { "source": "/login", "destination": "/index.html" },
+    { "source": "/offline", "destination": "/index.html" },
+    { "source": "/offline/:path*", "destination": "/index.html" },
     { "source": "/convoy/:path*", "destination": "/index.html" }
   ]
 }

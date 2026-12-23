@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Box, ChevronDown, ChevronUp, Compass, Crosshair, Layers3, MapPin, Minus, Orbit,
   Plus, RotateCcw, RotateCw, Scan, Search, X } from "lucide-react";
 import { MapPopup, type MapRef } from "@/components/ui/map";
@@ -113,9 +113,9 @@ export function CameraTools({ map, mode3D, toggle, home, selected, orbit, setOrb
   );
 }
 
-export function LayerPanel({ layers, update, fallback, setFallback, mode3D, context, boundaryLabel = switches.boundaries }: {
+export function LayerPanel({ layers, update, fallback, setFallback, mode3D, context, boundaryLabel = switches.boundaries, showLegend = false }: {
   layers: Layers; update: (layers: Layers) => void; fallback: number; setFallback: (height: number) => void;
-  mode3D: boolean; context: boolean; boundaryLabel?: string;
+  mode3D: boolean; context: boolean; boundaryLabel?: string; showLegend?: boolean;
 }) {
   return (
     <div className="space-y-1.5">
@@ -123,13 +123,17 @@ export function LayerPanel({ layers, update, fallback, setFallback, mode3D, cont
         const label = key === "boundaries" ? boundaryLabel : switches[key];
         const unavailable = !context && (key === "crossings" || key === "landmarks");
         return (
-          <label key={key} className={cn("flex min-h-8 cursor-pointer items-center justify-between gap-2 text-[13px] font-medium",
+          <Fragment key={key}>
+          <label className={cn("flex min-h-8 cursor-pointer items-center justify-between gap-2 text-[13px] font-medium",
             unavailable && "opacity-50")}>
             {label}
             <Switch aria-label={label} checked={!unavailable && layers[key]} disabled={unavailable}
               className="scale-[.85] origin-right data-[state=checked]:bg-teal-600"
               onCheckedChange={value => update({ ...layers, [key]: value })} />
           </label>
+          {key === "categories" && layers.categories && showLegend &&
+            <div className="mb-2 rounded-xl border bg-muted/30 p-2.5"><Legend /></div>}
+          </Fragment>
         );
       })}
       {!mode3D && <p className="pt-1 text-xs text-muted-foreground">Building height and terrain appear in 3D View.</p>}
@@ -199,10 +203,16 @@ export function Inspector({ selection, fallback, close }: { selection: Selection
 
 export function Legend() {
   return (
-    <div className="grid grid-cols-2 gap-x-2 gap-y-2.5 text-xs">
-      {Object.entries(colors).map(([name, color]) => (
-        <span key={name} className="flex items-center gap-2"><i className="size-3 rounded-[3px] border border-black/5" style={{ backgroundColor: color }} />{name}</span>
-      ))}
-    </div>
+    <section aria-label="Building use colors">
+      <h3 className="mb-2 text-xs font-semibold text-muted-foreground">Building use colors</h3>
+      <ul className="grid grid-cols-2 gap-x-2 gap-y-2 text-xs">
+        {Object.entries(colors).map(([name, color]) => (
+          <li key={name} className="flex min-w-0 items-center gap-1.5">
+            <span aria-hidden="true" className="size-3.5 shrink-0 rounded-[4px] ring-1 ring-black/15 dark:ring-white/25"
+              style={{ backgroundColor: color }} />{name}
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }

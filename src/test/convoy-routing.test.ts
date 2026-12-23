@@ -71,4 +71,65 @@ describe("convoy driving routes", () => {
     expect(parseDrivingRoute({ ...shared, coordinates: [[181, 8], [124.61, 8.21]] })).toBeNull();
     expect(parseDrivingRoute({ ...shared, duration: -1 })).toBeNull();
   });
+
+  it("reads turn instructions across legs and preserves them in shared routes", async () => {
+    const coordinates = [[124.625, 8.245], [124.617, 8.23], [124.61, 8.21]];
+    const request = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        code: "Ok",
+        routes: [{
+          geometry: { coordinates }, distance: 300, duration: 45,
+          legs: [
+            { steps: [
+              { distance: 100, name: "First Road", maneuver: { type: "depart" } },
+              { distance: 0, name: "", maneuver: { type: "arrive" } },
+            ] },
+            { steps: [
+              { distance: 200, name: "Second Road", maneuver: { type: "turn", modifier: "right" } },
+              { distance: 0, name: "", maneuver: { type: "arrive" } },
+            ] },
+          ],
+        }],
+      }),
+    });
+    vi.stubGlobal("fetch", request);
+    const { routes } = await fetchDrivingRoutes(start, destination, new AbortController().signal);
+    expect(new URL(request.mock.calls[0][0]).searchParams.get("steps")).toBe("true");
+    expect(routes[0].maneuvers).toEqual([
+      { type: "depart", name: "First Road", offsetMeters: 0 },
+      { type: "turn", modifier: "right", name: "Second Road", offsetMeters: 100 },
+      { type: "arrive", offsetMeters: 300 },
+    ]);
+    expect(parseDrivingRoute(routes[0])).toEqual(routes[0]);
+    expect(parseDrivingRoute({ ...routes[0], maneuvers: [{ type: "turn", offsetMeters: -1 }] })?.maneuvers)
+      .toBeUndefined();
+  });
+
+  it("recognizes a turn at a waypoint between legs", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        code: "Ok",
+        routes: [{
+          geometry: { coordinates: [[124.625, 8.245], [124.625, 8.24], [124.61, 8.24]] },
+          distance: 300, duration: 45,
+          legs: [
+            { steps: [
+              { distance: 100, maneuver: { type: "depart" } },
+              { distance: 0, maneuver: { type: "arrive", bearing_before: 0 } },
+            ] },
+            { steps: [
+              { distance: 200, name: "East Road", maneuver: { type: "depart", bearing_after: 90 } },
+              { distance: 0, maneuver: { type: "arrive" } },
+            ] },
+          ],
+        }],
+      }),
+    }));
+    const { routes } = await fetchDrivingRoutes(start, destination, new AbortController().signal);
+    expect(routes[0].maneuvers).toContainEqual({
+      type: "turn", modifier: "right", name: "East Road", offsetMeters: 100,
+    });
+  });
 });

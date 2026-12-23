@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { FeatureCollection, MultiPolygon } from "geojson";
 import type { GeoJSONSource, Map as MapLibreMap, MapMouseEvent } from "maplibre-gl";
@@ -6,9 +6,10 @@ import { ScaleControl } from "maplibre-gl";
 import { accuracyOutline } from "@/lib/convoy-position";
 import { classify, colors, heightInfo, readLayer, SAMPLE_RADIUS, type Building, type Position, type Project } from "./data";
 import { groups, type Layers } from "./style";
+import { defaultCamera3D } from "@/lib/convoy-3d-camera";
 
 export type Selection = { title: string; detail: string; center: Position; building?: Building };
-export const perspective = { pitch: 55, bearing: -24 };
+export const perspective = defaultCamera3D;
 export const transitionMs = 850;
 
 export function buildingSelection(building: Building): Selection {
@@ -219,23 +220,33 @@ export function useComparison(map: MapLibreMap, saved: Position | null) {
   return center;
 }
 
-export function useTerrain(map: MapLibreMap, active: boolean, update: Dispatch<SetStateAction<Layers>>) {
+export function useTerrain(map: MapLibreMap, active: boolean) {
+  const [unavailable, setUnavailable] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const sourceOwner = useRef<MapLibreMap["style"] | null>(null);
   useEffect(() => {
+    setUnavailable(false);
     if (!active) return;
     const previous = map.getTerrain();
     const style = map.style;
+    if (attempt && sourceOwner.current === style && map.getSource("elevation")
+      && map.getTerrain()?.source !== "elevation") {
+      map.removeSource("elevation");
+      sourceOwner.current = null;
+    }
     if (!map.getSource("elevation")) {
       map.addSource("elevation", {
         type: "raster-dem", encoding: "terrarium", tileSize: 256, maxzoom: 13,
         tiles: ["https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"],
         attribution: '<a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md">Terrain © Mapzen, USGS, NOAA</a>',
       });
+      sourceOwner.current = style;
     }
     const onError = (event: { sourceId?: string }) => {
       if (event.sourceId !== "elevation" || map.getTerrain()?.source !== "elevation") return;
       map.setTerrain(previous);
-      update(current => ({ ...current, terrain: false }));
-      toast.error("Terrain is unavailable. The map will stay flat.");
+      setUnavailable(true);
+      toast.error("Terrain is unavailable. You can retry in the layer settings.");
     };
     map.on("error", onError);
     map.setTerrain({ source: "elevation", exaggeration: 1 });
@@ -243,7 +254,8 @@ export function useTerrain(map: MapLibreMap, active: boolean, update: Dispatch<S
       map.off("error", onError);
       if (map.style === style && map.getTerrain()?.source === "elevation") map.setTerrain(previous);
     };
-  }, [map, active, update]);
+  }, [map, active, attempt]);
+  return { unavailable, retry: () => setAttempt(value => value + 1) };
 }
 
 export function useOrbit(map: MapLibreMap, orbit: boolean, anchor: Position | undefined, setOrbit: (on: boolean) => void) {
@@ -262,11 +274,24 @@ export function useOrbit(map: MapLibreMap, orbit: boolean, anchor: Position | un
         map.easeTo({ center, bearing: map.getBearing() + 90, duration: 10000, easing: t => t, essential: true });
       });
     };
-    const stop = () => setOrbit(false);
+    const stop = () => {
+      map.off("moveend", next);
+      cancelAnimationFrame(frame);
+      if (moving && map.style) map.stop();
+      moving = false;
+      setOrbit(false);
+    };
     const canvas = map.getCanvas();
+    const container = map.getContainer();
+    const stopOnCompass = (event: Event) => {
+      if (event.target instanceof Element && event.target.closest("button[data-map-compass]")) stop();
+    };
     canvas.addEventListener("pointerdown", stop);
     canvas.addEventListener("wheel", stop);
     canvas.addEventListener("keydown", stop);
+    container.addEventListener("pointerdown", stopOnCompass, true);
+    container.addEventListener("keydown", stopOnCompass, true);
+    container.addEventListener("click", stopOnCompass, true);
     map.stop();
     moving = true;
     map.once("moveend", next);
@@ -278,6 +303,9 @@ export function useOrbit(map: MapLibreMap, orbit: boolean, anchor: Position | un
       canvas.removeEventListener("pointerdown", stop);
       canvas.removeEventListener("wheel", stop);
       canvas.removeEventListener("keydown", stop);
+      container.removeEventListener("pointerdown", stopOnCompass, true);
+      container.removeEventListener("keydown", stopOnCompass, true);
+      container.removeEventListener("click", stopOnCompass, true);
     };
   }, [map, orbit, anchor, setOrbit]);
 }

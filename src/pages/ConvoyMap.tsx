@@ -24,6 +24,13 @@ import { supabase } from "@/integrations/supabase/client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ConvoyMapToolbar } from "@/components/ConvoyMapToolbar";
+import { ConvoyTurnBanner } from "@/components/ConvoyTurnBanner";
+import { SavedRouteLink } from "@/components/SavedRouteLink";
+import { useConnectionStatus } from "@/hooks/use-connection-status";
+import { getOfflineOwner, listOfflineTrips, saveOfflineTrip, type OfflineTrip } from "@/lib/offline-trips";
+import { offlineMapStyles } from "@/lib/offline-map-style";
+import { useAutomaticRerouting } from "@/hooks/use-automatic-rerouting";
 import { useConvoyPosition } from "@/hooks/use-convoy-position";
 import { useConvoyPlaceSearch } from "@/hooks/use-convoy-place-search";
 import { coordinateSuggestion, parseCoordinateSuggestion } from "@/lib/convoy-place-search";
@@ -37,6 +44,7 @@ import {
 } from "@/lib/convoy-position";
 import { getQuickDestinationSuggestions, type DestinationSuggestion } from "@/lib/destination-suggestions";
 import { getGeolocationErrorMessage } from "@/lib/geolocation";
+import { readCamera3D, saveCamera3D } from "@/lib/convoy-3d-camera";
 import {
   fetchDrivingRoutes,
   formatDistance,
@@ -76,6 +84,13 @@ type RouteSearch = {
   message: string | null;
   viaMessage: string | null;
 };
+type LocalDetour = {
+  route: RouteOption;
+  baseRoute: RouteOption;
+  destination: Coordinate;
+  origin: Coordinate;
+  via: Coordinate | null;
+};
 type SpeedPointProperties = {
   userId: string;
   name: string;
@@ -96,7 +111,6 @@ const DEFAULT_VIEWPORT: MapViewport = {
   bearing: 0,
   pitch: 0,
 };
-const REROUTE_THRESHOLD_METERS = 50;
 const FOLLOW_THRESHOLD_METERS = 3;
 const LIVE_ORIGIN_LABEL = "Your location";
 const ROUTE_COLORS = ["#6366f1", "#0ea5e9", "#f97316", "#e879f9", "#fbbf24"];
@@ -279,7 +293,7 @@ function ViewportHud({ map }: { map: MapRef }) {
     return () => { map.off("move", refresh); };
   }, [map]);
   return (
-    <div className="bg-background/85 absolute top-3 left-3 z-20 flex max-w-[calc(100vw-2rem)] flex-wrap gap-x-3 gap-y-1 rounded-lg border px-3 py-2 font-mono text-[11px] shadow-lg backdrop-blur">
+    <div className="flex flex-wrap gap-x-3 gap-y-1 border-t pt-3 font-mono text-[11px] text-muted-foreground">
       <span>
         <span className="text-muted-foreground">lng:</span>{" "}
         {viewport.center[0].toFixed(3)}
@@ -306,7 +320,21 @@ function ViewportHud({ map }: { map: MapRef }) {
 
 export default function ConvoyMap() {
   const { id } = useParams<{ id: string }>();
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
+  const connection = useConnectionStatus();
+  const offlineOwner = user?.id ?? (!authLoading && connection !== "online" ? getOfflineOwner() : null);
+  const [savedTrips, setSavedTrips] = useState<OfflineTrip[]>([]);
+  const [offlineSaveError, setOfflineSaveError] = useState(false);
+  const convoyTrips = useMemo(() => savedTrips.filter((trip) => trip.ownerId === offlineOwner && trip.convoyId === id),
+    [savedTrips, offlineOwner, id]);
+  useEffect(() => {
+    let canceled = false;
+    if (!offlineOwner) { setSavedTrips([]); return; }
+    void listOfflineTrips(offlineOwner).then((trips) => {
+      if (!canceled) setSavedTrips(trips);
+    }).catch(() => {});
+    return () => { canceled = true; };
+  }, [offlineOwner]);
   const navigate = useNavigate();
 
   const [convoy, setConvoy] = useState<Convoy | null>(null);
@@ -316,6 +344,7 @@ export default function ConvoyMap() {
   const [showMembers, setShowMembers] = useState(false);
   const [routeSearch, setRouteSearch] = useState<RouteSearch | null>(null);
   const [previewedRoute, setPreviewedRoute] = useState<RouteOption | null>(null);
+  const [localDetour, setLocalDetour] = useState<LocalDetour | null>(null);
   const [storedRoute, setStoredRoute] = useState<Tables<"convoy_routes"> | null>(null);
   const [viaPin, setViaPin] = useState<{ point: Coordinate; destination: Coordinate } | null>(null);
   const [sharingRoute, setSharingRoute] = useState(false);
@@ -331,15 +360,33 @@ export default function ConvoyMap() {
   const [applyingRoute, setApplyingRoute] = useState(false);
   const [pinTarget, setPinTarget] = useState<"from" | "to" | "via" | null>(null);
   const [plannerError, setPlannerError] = useState<string | null>(null);
-  const [plannerMinimized, setPlannerMinimized] = useState(false);
+  const [plannerMinimized, setPlannerMinimized] = useState(true);
+  const [locationPanelOpen, setLocationPanelOpen] = useState(false);
+  useEffect(() => {
+    if (!locationPanelOpen && plannerMinimized) return;
+    const closePanel = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || pinTarget) return;
+      setRecenterRequested(false);
+      setLocationPanelOpen(false);
+      setPlannerMinimized(true);
+    };
+    window.addEventListener("keydown", closePanel);
+    return () => window.removeEventListener("keydown", closePanel);
+  }, [locationPanelOpen, plannerMinimized, pinTarget]);
   const [switchToLive, setSwitchToLive] = useState(false);
   const [perspective, setPerspective] = useState<"initial" | "2d" | "3d">("initial");
   const is3D = perspective === "3d";
   const originalBearing = useRef(0);
-  const [tripDetails, setTripDetails] = useState(false);
+  const [initialCamera3D] = useState(readCamera3D);
+  const camera3D = useRef(initialCamera3D);
+  const camera3DActive = useRef(false);
   const [mapInstance, setMapInstance] = useState<MapRef | null>(null);
   const [mapReady, setMapReady] = useState(false);
+  const [basemapUnavailable, setBasemapUnavailable] = useState(false);
   const [cameraMode, setCameraMode] = useState<"overview" | "free" | "follow">("overview");
+  const [recenterRequested, setRecenterRequested] = useState(false);
+  const recenterNorth = useRef(false);
+  const [locationOffscreen, setLocationOffscreen] = useState(false);
   const [mapViewMode, setMapViewMode] = useState<"members" | "speed">("members");
   const [dismissedGapAlertUserId, setDismissedGapAlertUserId] = useState<string | null>(null);
   const [selectedSpeedUserId, setSelectedSpeedUserId] = useState<string | null>(null);
@@ -347,7 +394,7 @@ export default function ConvoyMap() {
   const {
     fix: myLocation, stale, attempt: retryCount, permission: locationPermissionState,
     error: gpsError, environmentError, phase: locationPhase, retry: retryLocation,
-  } = useConvoyPosition(Boolean(id && user));
+  } = useConvoyPosition(Boolean(id && offlineOwner));
   const liveFix = stale || !isRoutingFix(myLocation) ? null : myLocation;
   const gpsOutline = useMemo(() => myLocation ? accuracyOutline(myLocation) : [], [myLocation]);
   const destInput = destinationDraft ?? destination?.name ?? convoy?.destination_address ?? "";
@@ -361,28 +408,71 @@ export default function ConvoyMap() {
   const localDestinationRef = useRef(false);
   const convoyRequestRef = useRef(0);
   const sharedRouteRequestRef = useRef(0);
+  useEffect(() => {
+    if (connection === "online" || connection === "checking") return;
+    if (!destination && convoyTrips[0] && !localDestinationRef.current) setDestination(convoyTrips[0].destination);
+  }, [connection, convoyTrips, destination]);
   const isLeader = Boolean(user && convoy?.leader_id === user.id);
   const via = viaPin && sameRoutePoint(viaPin.destination, destination) ? viaPin.point : null;
 
-  const sharedRoute = useMemo(() => {
+  const storedSharedRoute = useMemo(() => {
     if (!destination || !storedRoute || storedRoute.convoy_id !== id
       || storedRoute.shared_by !== convoy?.leader_id
       || storedRoute.destination_lat !== destination.lat || storedRoute.destination_lng !== destination.lng) return null;
     return parseDrivingRoute(storedRoute.route);
   }, [convoy?.leader_id, destination, id, storedRoute]);
+  const [sharedDirections, setSharedDirections] = useState<{ route: RouteOption; directions: RouteOption } | null>(null);
+  useEffect(() => {
+    if (connection !== "online" || !storedSharedRoute || storedSharedRoute.maneuvers?.length) return;
+    const coordinates = storedSharedRoute.coordinates;
+    const [startLng, startLat] = coordinates[0];
+    const [endLng, endLat] = coordinates[coordinates.length - 1];
+    const controller = new AbortController();
+    void fetchDrivingRoutes({ lng: startLng, lat: startLat }, { lng: endLng, lat: endLat }, controller.signal, true)
+      .then(({ routes }) => {
+        if (controller.signal.aborted) return;
+        const directions = routes.find((route) => route.maneuvers?.length && sameRoute(route, storedSharedRoute));
+        if (directions) setSharedDirections({ route: storedSharedRoute, directions });
+      });
+    return () => controller.abort();
+  }, [connection, storedSharedRoute]);
+  const sharedRoute = useMemo(() => {
+    if (!storedSharedRoute || storedSharedRoute.maneuvers?.length) return storedSharedRoute;
+    const directions = sharedDirections?.route === storedSharedRoute ? sharedDirections.directions
+      : routeSearch?.options.find(({ route }) => route.maneuvers?.length && sameRoute(route, storedSharedRoute))?.route;
+    return directions
+      ? parseDrivingRoute({ ...storedSharedRoute, maneuvers: directions.maneuvers }) ?? storedSharedRoute
+      : storedSharedRoute;
+  }, [routeSearch, sharedDirections, storedSharedRoute]);
   const showSharedOnly = Boolean(sharedRoute && !isLeader);
 
   const currentSearch = routeSearch && sameRoutePoint(routeSearch.origin, routeOrigin)
     && sameRoutePoint(routeSearch.destination, destination) && sameRoutePoint(routeSearch.via, via)
     ? routeSearch : null;
   const routeError = showSharedOnly ? null : currentSearch?.message;
-  const routeChoices = useMemo(() => {
-    const options = sharedRoute && !isLeader ? [] : currentSearch?.options ?? [];
-    const choices = options.filter(({ route }) => !sameRoute(route, sharedRoute) && (!sharedRoute || route.mode !== "direct"));
+  const savedTrip = destination ? convoyTrips.find((trip) => sameRoutePoint(trip.destination, destination)) ?? null : null;
+  const savedRoute = savedTrip && (originMode === "live" || sameRoutePoint(manualOrigin, savedTrip.origin))
+    ? savedTrip.route : null;
+  const plannedRouteChoices = useMemo(() => {
+    const options = connection !== "online" || (sharedRoute && !isLeader) ? [] : currentSearch?.options ?? [];
+    // Keep the active route usable if connectivity drops before device storage finishes.
+    const retainedRoute = connection !== "online" && routeSearch
+      && sameRoutePoint(routeSearch.destination, destination) && sameRoutePoint(routeSearch.via, via)
+      && (originMode === "live" || sameRoutePoint(routeSearch.origin, manualOrigin))
+      ? routeSearch.options.find(({ route }) => route === previewedRoute && route.mode === "routed")?.route
+        ?? routeSearch.options.find(({ route }) => route.mode === "routed")?.route : null;
+    if (retainedRoute && (!sharedRoute || isLeader)) {
+      return [{ id: "retained", route: retainedRoute, shared: false, label: "Current route", color: "#6366f1", fastest: false }];
+    }
+    const useSaved = savedRoute && (connection !== "online"
+      || (!sharedRoute && !options.some(({ route }) => route.mode === "routed")));
+    const choices = options.filter(({ route }) => !sameRoute(route, sharedRoute)
+      && (!sharedRoute || route.mode !== "direct") && (!useSaved || route.mode !== "direct"));
     const fastest = options.reduce<RouteOption | null>((best, { route }) => route.mode === "routed"
       && (!best || route.duration < best.duration) ? route : best, null);
     return [
-      ...(sharedRoute ? [{ id: "shared", route: sharedRoute, shared: true, label: "Convoy route", color: SHARED_ROUTE_COLOR,
+      ...(useSaved ? [{ id: "saved", route: savedRoute, shared: false, label: "Saved route", color: "#6366f1", fastest: false }] : []),
+      ...(sharedRoute && (!useSaved || !sameRoute(savedRoute, sharedRoute)) ? [{ id: "shared", route: sharedRoute, shared: true, label: "Convoy route", color: SHARED_ROUTE_COLOR,
         fastest: sameRoute(sharedRoute, fastest) }] : []),
       ...choices.map(({ route, via: viaRoad }, index) => ({
         id: `option-${index}`, route, shared: false, color: ROUTE_COLORS[index % ROUTE_COLORS.length],
@@ -390,10 +480,60 @@ export default function ConvoyMap() {
         fastest: route === fastest,
       })),
     ];
-  }, [currentSearch, isLeader, sharedRoute]);
+  }, [connection, currentSearch, destination, isLeader, manualOrigin, originMode, previewedRoute, routeSearch, savedRoute, sharedRoute, via]);
 
-  const selectedChoice = routeChoices.find(({ route }) => route === previewedRoute) ?? routeChoices[0];
+  const plannedChoice = plannedRouteChoices.find(({ route }) => route === previewedRoute) ?? plannedRouteChoices[0];
+  const activeDetour = localDetour && sameRoutePoint(localDetour.destination, destination)
+    && (!showSharedOnly || !sharedRoute || sameRoute(sharedRoute, localDetour.baseRoute)
+      || sameRoute(sharedRoute, localDetour.route)) ? localDetour : null;
+  useEffect(() => {
+    setLocalDetour(previous => {
+      if (!previous) return null;
+      if (!sameRoutePoint(previous.destination, destination)
+        || (showSharedOnly && sharedRoute && !sameRoute(sharedRoute, previous.baseRoute)
+          && !sameRoute(sharedRoute, previous.route))) return null;
+      return previous;
+    });
+  }, [destination?.lat, destination?.lng, showSharedOnly, sharedRoute]);
+  const routeChoices = useMemo(() => {
+    if (!activeDetour) return plannedRouteChoices;
+    return [
+      ...plannedRouteChoices.filter(({ route }) => !sameRoute(route, activeDetour.route)),
+      { id: "detour", route: activeDetour.route, shared: false, label: "Updated route", color: "#6366f1", fastest: false },
+    ];
+  }, [activeDetour, plannedRouteChoices]);
+  const selectedChoice = activeDetour ? routeChoices[routeChoices.length - 1] : plannedChoice;
   const selectedRoute = selectedChoice?.route ?? null;
+  const currentRouteSaved = Boolean(savedTrip && sameRoute(savedTrip.route, selectedRoute));
+  const handleRerouted = useCallback((route: RouteOption, origin: Coordinate, viaPoint: Coordinate | null) => {
+    const baseRoute = activeDetour?.baseRoute ?? plannedChoice?.route;
+    if (!destination || !baseRoute) return;
+    setLocalDetour({ route, baseRoute, destination, origin, via: viaPoint });
+    toast.success("Route updated from your current location");
+  }, [activeDetour, destination, plannedChoice]);
+  const rerouteStatus = useAutomaticRerouting({
+    route: selectedRoute, destination, fix: liveFix,
+    via: activeDetour ? activeDetour.via : plannedChoice?.label === "Via pinned road" ? via : null,
+    enabled: originMode === "live" && !pinTarget,
+    online: connection === "online", onRoute: handleRerouted,
+  });
+  const firstRoutePoint = selectedRoute?.coordinates[0];
+  const saveOriginLat = activeDetour?.origin.lat ?? (selectedChoice?.shared ? firstRoutePoint?.[1] : routeOrigin?.lat);
+  const saveOriginLng = activeDetour?.origin.lng ?? (selectedChoice?.shared ? firstRoutePoint?.[0] : routeOrigin?.lng);
+  useEffect(() => {
+    if (!user?.id || connection !== "online" || !id || !destination || selectedRoute?.mode !== "routed"
+      || selectedChoice?.id === "saved" || saveOriginLat === undefined || saveOriginLng === undefined) return;
+    let canceled = false;
+    void saveOfflineTrip({
+      ownerId: user.id, convoyId: id, convoyName: convoy?.name || "Convoy",
+      destination, origin: { lat: saveOriginLat, lng: saveOriginLng }, route: selectedRoute,
+    }).then((trip) => {
+      if (canceled) return;
+      setOfflineSaveError(false);
+      setSavedTrips((previous) => [trip, ...previous.filter((item) => item.id !== trip.id)]);
+    }).catch(() => { if (!canceled) setOfflineSaveError(true); });
+    return () => { canceled = true; };
+  }, [user?.id, connection, id, destination, selectedRoute, selectedChoice?.id, saveOriginLat, saveOriginLng, convoy?.name]);
   const routeInfo = selectedRoute
     ? {
         distanceKm: selectedRoute.distance / 1000,
@@ -571,7 +711,26 @@ export default function ConvoyMap() {
   }, [mapInstance]);
 
   useEffect(() => {
-    if (!id || !user) return;
+    if (!mapInstance || connection !== "online") return;
+    const onMapError = ({ error }: { error: Error & { url?: string } }) => {
+      const detail = `${error?.message ?? ""} ${error?.url ?? ""}`;
+      if (/cartocdn\.com/i.test(detail) || (!mapInstance.isStyleLoaded() && /failed to fetch|networkerror/i.test(detail))) {
+        setBasemapUnavailable(true);
+      }
+    };
+    mapInstance.on("error", onMapError);
+    return () => { mapInstance.off("error", onMapError); };
+  }, [connection, mapInstance]);
+
+  useEffect(() => {
+    if (connection !== "online") { setBasemapUnavailable(false); return; }
+    if (!basemapUnavailable) return;
+    const retry = window.setTimeout(() => setBasemapUnavailable(false), 45_000);
+    return () => window.clearTimeout(retry);
+  }, [basemapUnavailable, connection]);
+
+  useEffect(() => {
+    if (!id || !user || connection !== "online") return;
 
     void loadConvoy();
     void loadMembers();
@@ -620,7 +779,7 @@ export default function ConvoyMap() {
       convoyRequestRef.current += 1;
       sharedRouteRequestRef.current += 1;
     };
-  }, [id, user]);
+  }, [id, user, connection]);
 
   const handleMapRef = useCallback((instance: MapRef | null) => {
     setMapInstance((current) => (current === instance ? current : instance));
@@ -691,7 +850,7 @@ export default function ConvoyMap() {
   latestFix.current = liveFix;
 
   useEffect(() => {
-    if (!id || !userId) return;
+    if (!id || !userId || connection !== "online") return;
     let lastPublished = 0;
     let saving = false;
     const controller = new AbortController();
@@ -718,18 +877,22 @@ export default function ConvoyMap() {
       }
     };
 
+    void publish();
     const interval = window.setInterval(() => void publish(), 3000);
     return () => {
       clearInterval(interval);
       controller.abort();
     };
-  }, [id, userId]);
+  }, [connection, id, userId]);
 
   useEffect(() => {
     if (!mapInstance) return;
 
     const pauseCamera = ({ originalEvent }: { originalEvent?: Event }) => {
-      if (originalEvent) setCameraMode("free");
+      if (originalEvent) {
+        setRecenterRequested(false);
+        setCameraMode("free");
+      }
     };
     mapInstance.on("movestart", pauseCamera);
     mapInstance.on("dragstart", pauseCamera);
@@ -741,13 +904,53 @@ export default function ConvoyMap() {
     };
   }, [mapInstance]);
 
-  const centerOnFix = useCallback((fix: Coordinate) => {
+  const rememberCamera3D = useCallback((map: MapRef) => {
+    const next = { pitch: map.getPitch(), bearing: map.getBearing() };
+    if (Math.abs(next.pitch - camera3D.current.pitch) < 0.1
+      && Math.abs(next.bearing - camera3D.current.bearing) < 0.1) return;
+    camera3D.current = next;
+    saveCamera3D(next);
+  }, []);
+
+  useEffect(() => {
     if (!mapInstance) return;
-    mapInstance.easeTo({ center: [fix.lng, fix.lat], zoom: Math.max(mapInstance.getZoom(), 15), duration: 800 });
+    const remember = () => { if (camera3DActive.current) rememberCamera3D(mapInstance); };
+    mapInstance.on("moveend", remember);
+    return () => { mapInstance.off("moveend", remember); };
+  }, [mapInstance, rememberCamera3D]);
+
+  const centerOnFix = useCallback((fix: Coordinate, north = false) => {
+    if (!mapInstance) return;
+    mapInstance.easeTo({ center: [fix.lng, fix.lat], zoom: Math.max(mapInstance.getZoom(), 15),
+      ...(north ? { bearing: 0 } : {}), duration: 800 });
   }, [mapInstance]);
 
   useEffect(() => {
-    if (!mapInstance || !mapReady || !liveFix || pinTarget) return;
+    if (!recenterRequested) return;
+    if (liveFix && mapInstance && !pinTarget) {
+      hasCenteredOnUserRef.current = true;
+      setRecenterRequested(false);
+      setLocationPanelOpen(false);
+      setCameraMode("follow");
+      centerOnFix(liveFix, recenterNorth.current);
+      recenterNorth.current = false;
+    } else if (locationPermissionState === "denied" || environmentError || locationPhase === "unavailable") {
+      setRecenterRequested(false);
+    }
+  }, [recenterRequested, liveFix, mapInstance, pinTarget, locationPermissionState, environmentError, locationPhase, centerOnFix]);
+
+  useEffect(() => {
+    if (connection !== "offline" && connection !== "limited") return;
+    setLocations([]);
+    setMembers([]);
+    setShowMembers(false);
+    camera3DActive.current = false;
+    setPerspective("2d");
+    mapInstance?.easeTo({ pitch: 0, bearing: 0, duration: 0 });
+  }, [connection, mapInstance]);
+
+  useEffect(() => {
+    if (!mapInstance || !liveFix || pinTarget) return;
 
     if (cameraMode === "follow") {
       const follow = () => {
@@ -766,11 +969,53 @@ export default function ConvoyMap() {
       return () => { mapInstance.off("moveend", handleMoveEnd); };
     }
 
-    if (cameraMode === "overview" && !hasCenteredOnUserRef.current && !manualOrigin && !destination) {
+    if (cameraMode === "overview" && !hasCenteredOnUserRef.current && originMode === "live" && !recenterRequested) {
       hasCenteredOnUserRef.current = true;
+      setCameraMode("follow");
       centerOnFix(liveFix);
     }
-  }, [cameraMode, centerOnFix, destination, liveFix, manualOrigin, mapInstance, mapReady, pinTarget]);
+  }, [cameraMode, centerOnFix, liveFix, mapInstance, originMode, pinTarget, recenterRequested]);
+
+  useEffect(() => {
+    if (!mapInstance || !liveFix) { setLocationOffscreen(false); return; }
+    const updateVisibility = () => {
+      const point = mapInstance.project([liveFix.lng, liveFix.lat]);
+      const canvas = mapInstance.getCanvas();
+      setLocationOffscreen(point.x < 0 || point.y < 0 || point.x > canvas.clientWidth || point.y > canvas.clientHeight);
+    };
+    updateVisibility();
+    mapInstance.on("moveend", updateVisibility);
+    mapInstance.on("resize", updateVisibility);
+    return () => {
+      mapInstance.off("moveend", updateVisibility);
+      mapInstance.off("resize", updateVisibility);
+    };
+  }, [liveFix, mapInstance]);
+
+  const requestRecenter = (north: boolean) => {
+    setPlannerMinimized(true);
+    recenterNorth.current = north;
+    if (liveFix && mapInstance) {
+      hasCenteredOnUserRef.current = true;
+      setRecenterRequested(false);
+      setLocationPanelOpen(false);
+      setCameraMode("follow");
+      centerOnFix(liveFix, north);
+      recenterNorth.current = false;
+      return;
+    }
+    if (north && mapInstance) {
+      mapInstance.stop();
+      mapInstance.resetNorth({ duration: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 450 });
+    }
+    setLocationPanelOpen(true);
+    if (!environmentError) {
+      setRecenterRequested(true);
+      if (!liveFix) retryLocation.current();
+    }
+  };
+  const handleRecenter = () => requestRecenter(false);
+  const handleCompassRecenter = () => requestRecenter(true);
 
   const handleRetryLocationAccess = () => {
     if (!liveFix) {
@@ -785,11 +1030,12 @@ export default function ConvoyMap() {
 
   const focusRoute = (origin: Coordinate | null, target: Coordinate | null, follow = false) => {
     if (!origin || !mapInstance) return;
+    setRecenterRequested(false);
     setCameraMode(follow ? "follow" : "free");
     mapInstance.easeTo({
       center: [origin.lng, origin.lat],
       zoom: Math.max(mapInstance.getZoom(), target ? 16 : 15),
-      pitch: is3D ? 55 : 0,
+      pitch: is3D ? camera3D.current.pitch : 0,
       bearing: target ? getBearingDegrees(origin, target) : mapInstance.getBearing(),
       duration: 1200,
     });
@@ -815,13 +1061,18 @@ export default function ConvoyMap() {
   const plannedOrigin = originMode === "manual" ? manualOrigin : liveFix;
   useEffect(() => {
     setRouteOrigin((previous) => {
-      if (!plannedOrigin || originMode === "manual" || !previous) return plannedOrigin;
-      const distance = haversineMeters(previous, plannedOrigin);
-      return distance >= REROUTE_THRESHOLD_METERS ? plannedOrigin : previous;
+      if (originMode === "manual") return sameRoutePoint(previous, plannedOrigin) ? previous : plannedOrigin;
+      // Keep the planned origin stable while driving. A confirmed diversion is
+      // handled separately so the current route remains visible during a request.
+      return previous ?? plannedOrigin;
     });
   }, [originMode, plannedOrigin]);
 
   useEffect(() => {
+    if (connection !== "online") {
+      setIsLoadingRoutes(false);
+      return;
+    }
     setPreviewedRoute(null);
     if (!destination || !routeOrigin || showSharedOnly) {
       setIsLoadingRoutes(false);
@@ -864,11 +1115,12 @@ export default function ConvoyMap() {
       setIsLoadingRoutes(false);
     });
     return () => controller.abort();
-  }, [destination, routeOrigin, showSharedOnly, via]);
+  }, [connection, destination, routeOrigin, showSharedOnly, via]);
 
   const handleSelectOrigin = useCallback((suggestion: DestinationSuggestion) => {
     const { lat, lon, display_name: name } = suggestion;
     if (lat === undefined || lon === undefined || !isValidCoordinate(lat, lon)) return;
+    setLocalDetour(null);
     setOriginMode("manual");
     setOriginInput(name);
     setManualOrigin({ name, lat, lng: lon });
@@ -912,6 +1164,7 @@ export default function ConvoyMap() {
   }, [destination, handleSelectDestination, handleSelectOrigin, mapInstance, pinTarget]);
 
   const handleOriginInputChange = (value: string) => {
+    setLocalDetour(null);
     setSwitchToLive(false);
     setCameraMode("free");
     setOriginMode("manual");
@@ -921,6 +1174,7 @@ export default function ConvoyMap() {
   };
 
   const applyLiveOrigin = useCallback((fix: Coordinate) => {
+    setLocalDetour(null);
     setSwitchToLive(false);
     setOriginMode("live");
     setOriginInput(LIVE_ORIGIN_LABEL);
@@ -962,7 +1216,13 @@ export default function ConvoyMap() {
       return;
     }
 
-    if (isLeader && target !== destination) {
+    if (connection !== "online" && !convoyTrips.some((trip) => sameRoutePoint(trip.destination, target)
+      && (originMode === "live" || sameRoutePoint(trip.origin, origin)))) {
+      setPlannerError("This route isn't saved on this device. Connect to the internet to calculate it.");
+      return;
+    }
+
+    if (isLeader && target !== destination && connection === "online") {
       setApplyingRoute(true);
       try {
         const { data, error } = await supabase.from("convoys").update({
@@ -986,6 +1246,7 @@ export default function ConvoyMap() {
     }
 
     if (inputOrigin && !manualOrigin) handleSelectOrigin(inputOrigin);
+    setLocalDetour(null);
     setDestination(target);
     setDestinationDraft(null);
     setSelectedDestination(null);
@@ -1036,7 +1297,7 @@ export default function ConvoyMap() {
   }, [mapInstance, is3D]);
 
   useEffect(() => {
-    if (!mapReady || cameraMode !== "overview" || pinTarget || !destination) return;
+    if (!mapReady || cameraMode !== "overview" || pinTarget || !destination || hasCenteredOnUserRef.current) return;
     if (initialFrameRef.current === "route" || (routeOrigin && !selectedRoute)) return;
 
     const frame = selectedRoute ? "route" : "destination";
@@ -1046,10 +1307,12 @@ export default function ConvoyMap() {
   }, [cameraMode, destination, getRouteBoundsPoints, mapReady, pinTarget, routeOrigin, selectedRoute, showRouteOverview]);
 
   const handleSelectRoute = useCallback((route: RouteOption) => {
+    if (route !== activeDetour?.route) setLocalDetour(null);
+    setRecenterRequested(false);
     setCameraMode("free");
     setPreviewedRoute(route);
     showRouteOverview(getRouteBoundsPoints(route));
-  }, [getRouteBoundsPoints, showRouteOverview]);
+  }, [activeDetour, getRouteBoundsPoints, showRouteOverview]);
 
   useEffect(() => {
     if (!mapInstance || pinTarget || !routeChoices.length) return;
@@ -1064,20 +1327,22 @@ export default function ConvoyMap() {
     return () => { mapInstance.off("click", handleClick); };
   }, [handleSelectRoute, mapInstance, pinTarget, routeChoices]);
 
-  const canShareSelectedRoute = isLeader && Boolean(id && user && destination && currentSearch
-    && selectedChoice && selectedRoute?.mode === "routed" && !selectedChoice.shared
+  const canShareSelectedRoute = connection === "online" && isLeader && Boolean(id && user && destination && (currentSearch || activeDetour)
+    && selectedChoice && selectedRoute?.mode === "routed"
+    && (!sameRoute(selectedRoute, sharedRoute) || (!storedSharedRoute?.maneuvers?.length && selectedRoute.maneuvers?.length))
+    && (!selectedChoice.shared || (!storedSharedRoute?.maneuvers?.length && selectedRoute.maneuvers?.length))
     && !isLoadingRoutes && convoy?.destination_lat === destination.lat && convoy?.destination_lng === destination.lng);
 
   const handleShareRoute = async () => {
     if (!canShareSelectedRoute || !id || !user || !destination || !selectedRoute || sharingRoute) return;
     setSharingRoute(true);
     try {
-      const { coordinates, duration, distance } = selectedRoute;
+      const { coordinates, duration, distance, maneuvers } = selectedRoute;
       const { error } = await supabase.from("convoy_routes").upsert({
         convoy_id: id,
         destination_lat: destination.lat,
         destination_lng: destination.lng,
-        route: { coordinates, duration, distance },
+        route: { coordinates, duration, distance, ...(maneuvers ? { maneuvers } : {}) },
         shared_by: user.id,
       });
       if (error) throw error;
@@ -1100,25 +1365,29 @@ export default function ConvoyMap() {
     if (!is3D) {
       originalBearing.current = mapInstance.getBearing();
       setPlannerMinimized(true);
-      setTripDetails(false);
+      setLocationPanelOpen(false);
+    } else if (!mapInstance.isMoving()) {
+      rememberCamera3D(mapInstance);
     }
+    camera3DActive.current = !is3D;
     setPerspective(is3D ? "2d" : "3d");
     setCameraMode(current => current === "overview" ? "free" : current);
     mapInstance.easeTo({
-      pitch: is3D ? 0 : 55,
-      bearing: is3D ? originalBearing.current : mapInstance.getBearing() - 24,
+      pitch: is3D ? 0 : camera3D.current.pitch,
+      bearing: is3D ? originalBearing.current : camera3D.current.bearing,
       duration: 850,
     });
   };
 
   const viewToggle = (className: string) => (
     <Button size="sm" variant={is3D ? "secondary" : "outline"} className={className}
-      aria-pressed={is3D} disabled={!mapReady} onClick={handle3DView}>
+      aria-pressed={is3D} disabled={!mapReady || connection !== "online"} onClick={handle3DView}>
       <Mountain className="hidden size-4 min-[365px]:block" />{is3D ? "2D View" : "3D View"}
     </Button>
   );
 
   const handleResetView = () => {
+    setRecenterRequested(false);
     setCameraMode("free");
     const points = getRouteBoundsPoints(selectedRoute);
     if (is3D) mapInstance?.easeTo({ pitch: 55, bearing: -24, duration: 700 });
@@ -1127,15 +1396,16 @@ export default function ConvoyMap() {
   };
 
   return (
-    <div className="flex h-screen flex-col bg-background">
+    <div className="flex h-[calc(100dvh-4rem)] flex-col bg-background">
       <header className="z-20 shrink-0 border-b border-border/80 bg-card/80 backdrop-blur-sm">
         <div className="flex h-14 items-center justify-between gap-3 px-4">
           <div className="flex min-w-0 items-center gap-3">
-            <Button variant="ghost" size="icon" onClick={() => navigate(`/convoy/${id}`)}>
+            <Button variant="ghost" size="icon" aria-label="Go back"
+              onClick={() => navigate(connection === "offline" || connection === "limited" ? "/offline" : `/convoy/${id}`)}>
               <ArrowLeft className="h-5 w-5" />
             </Button>
             <div className="min-w-0 leading-tight">
-              <p className="truncate text-sm font-bold">{convoy?.name || "Convoy"}</p>
+              <p className="truncate text-sm font-bold">{convoy?.name || convoyTrips[0]?.convoyName || "Convoy"}</p>
               {destination?.name ? (
                 <p className="max-w-[220px] truncate text-xs text-muted-foreground">
                   → {destination.name}
@@ -1154,15 +1424,19 @@ export default function ConvoyMap() {
             </div>
           </div>
 
+          <div className="flex shrink-0 items-center gap-2">
+          <SavedRouteLink tripId={currentRouteSaved ? savedTrip.id : undefined} saveFailed={offlineSaveError} />
           <Button
             variant={showMembers ? "secondary" : "outline"}
             size="sm"
+            disabled={connection !== "online"}
             onClick={() => setShowMembers((current) => !current)}
             className="gap-2 shrink-0"
           >
             <Users className="h-4 w-4" />
             {showMembers ? "Hide Members" : "Members"}
           </Button>
+          </div>
         </div>
         <div className="flex items-center gap-1 border-t border-border/70 px-2 py-2 sm:gap-2 sm:px-4 [&>button]:px-2 [&>button]:text-xs sm:[&>button]:px-3 sm:[&>button]:text-sm">
           <Button
@@ -1192,9 +1466,11 @@ export default function ConvoyMap() {
           center={DEFAULT_VIEWPORT.center}
           zoom={DEFAULT_VIEWPORT.zoom}
           maxPitch={70}
+          styles={connection === "online" && !basemapUnavailable ? undefined : offlineMapStyles}
         >
           {myLocation && <MapRoute coordinates={gpsOutline} color={liveFix ? "#3b82f6" : "#64748b"} width={2} opacity={0.55} interactive={false} />}
-          {[...routeChoices.filter((choice) => choice !== selectedChoice), ...(selectedChoice ? [selectedChoice] : [])].map(({ route, id, color, shared }) => {
+          {(activeDetour && plannerMinimized && selectedChoice ? [selectedChoice]
+            : [...routeChoices.filter((choice) => choice !== selectedChoice), ...(selectedChoice ? [selectedChoice] : [])]).map(({ route, id, color, shared }) => {
             const isSelected = route === selectedRoute;
             const isDirect = route.mode === "direct";
 
@@ -1372,6 +1648,9 @@ export default function ConvoyMap() {
                 <div className="space-y-1">
                   <p className="font-semibold">Starting point</p>
                   <p className="text-xs text-muted-foreground">{manualOrigin.name}</p>
+                  <Button size="sm" variant="outline" className="mt-2" onClick={() => focusRoute(manualOrigin, null)}>
+                    <LocateFixed className="size-4" /> Center on start
+                  </Button>
                 </div>
               </MarkerPopup>
             </MapMarker>
@@ -1380,373 +1659,383 @@ export default function ConvoyMap() {
           {viewToggle("absolute right-3 top-3 z-20 hidden gap-1 shadow-md convoy-fullscreen-view")}
           {perspective !== "initial" && (
             <Suspense fallback={null}>
-              <ConvoyUrban enabled={is3D} suspended={Boolean(pinTarget) || !plannerMinimized || showMembers}
-                onExplore={() => { setCameraMode("free"); setTripDetails(false); }} />
+              <ConvoyUrban enabled={is3D && connection === "online" && !basemapUnavailable} suspended={Boolean(pinTarget) || !plannerMinimized || locationPanelOpen || showMembers}
+                onExplore={() => { setCameraMode("free"); setLocationPanelOpen(false); setPlannerMinimized(true); }} />
             </Suspense>
           )}
           <MapControls
             position="bottom-left"
             showZoom
-            showCompass={!is3D}
+            showCompass
             showFullscreen
+            onResetBearing={handleCompassRecenter}
+            compassLabel="Recenter on my location and face north"
           />
-        </AppMap>
-
-        {!pinTarget && !is3D && mapInstance && <ViewportHud map={mapInstance} />}
-        {is3D && !pinTarget && plannerMinimized && (
-          <Button size="sm" variant="secondary" className="absolute top-24 left-3 z-20 shadow-md"
-            aria-expanded={tripDetails} onClick={() => setTripDetails(current => !current)}>
-            {tripDetails ? <ChevronUp /> : <ChevronDown />}Trip details
-          </Button>
-        )}
-
-        <div hidden={Boolean(pinTarget) || (is3D && (!tripDetails || !plannerMinimized))}
-          style={is3D ? { top: "8.75rem" } : undefined} className="absolute left-3 top-20 z-20 flex max-h-[calc(100%-10rem)] max-w-[calc(100%-1.5rem)] flex-col items-start gap-2 overflow-y-auto [&[hidden]]:hidden">
-          <div className="w-[min(360px,calc(100vw-1.5rem))] rounded-2xl border bg-card/95 p-3 shadow-lg backdrop-blur-md">
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <p role="status" className="text-sm font-semibold">{locationStatusMessage}</p>
-                {locationError && (
-                  <p className="mt-1 text-xs text-destructive">{locationError}</p>
-                )}
-                {locationCoordinatesLabel && (
-                  <p className="mt-1 text-xs text-muted-foreground">{locationCoordinatesLabel}</p>
-                )}
-                {locationHint && (
-                  <p className="mt-1 text-xs text-muted-foreground">{locationHint}</p>
-                )}
-                <div className="mt-2 flex flex-wrap gap-2 text-[11px] text-muted-foreground">
-                  {retryCount > 0 && <span className="rounded-full border px-2 py-1">Retries: {retryCount}</span>}
-                  {locationSourceLabel && <span className="rounded-full border px-2 py-1">{locationSourceLabel}</span>}
-                  <span className="rounded-full border px-2 py-1">
-                    Permission: {locationPermissionState}
-                  </span>
-                </div>
-              </div>
-              {locationLoading && <Loader2 className="mt-0.5 h-4 w-4 animate-spin text-muted-foreground" />}
-            </div>
-
-            <div className="mt-3 flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={handleRetryLocationAccess}
-                disabled={Boolean(environmentError) || locationPhase === "requesting"}
-                aria-pressed={liveFix ? cameraMode === "follow" : undefined}
-                className="gap-2"
-              >
-                <LocateFixed className="h-4 w-4" />
-                {liveFix ? cameraMode === "follow" ? "Stop following" : "Follow my location"
-                  : needsPermission ? "Enable location" : "Retry location"}
-              </Button>
-              {!liveFix && originMode === "live" && (
-                <Button size="sm" variant="outline" onClick={() => {
-                  setPlannerMinimized(false);
-                  handleOriginInputChange("");
-                }}>
-                  Choose starting point
-                </Button>
-              )}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="secondary" onClick={handleResetView}>
-              <RotateCcw className="mr-1.5 h-4 w-4" />
-              Reset
+          {!pinTarget && <ConvoyMapToolbar locationOpen={locationPanelOpen} routeOpen={!plannerMinimized}
+            following={cameraMode === "follow" && Boolean(liveFix)} locating={recenterRequested}
+            onRecenter={handleRecenter}
+            onLocation={() => { setRecenterRequested(false); setLocationPanelOpen(open => !open); setPlannerMinimized(true); }}
+            onRoute={() => { setRecenterRequested(false); setLocationPanelOpen(false); setPlannerMinimized(minimized => !minimized); }}
+            onReset={handleResetView} />}
+          {!pinTarget && plannerMinimized && !locationPanelOpen && locationOffscreen && cameraMode !== "follow" && (
+            <Button size="sm" variant="secondary" className="absolute bottom-12 left-1/2 z-20 -translate-x-1/2 gap-2 border shadow-lg"
+              onClick={handleRecenter}>
+              <LocateFixed className="size-4" /> Location off screen · Recenter
             </Button>
-          </div>
-
-          {(routeChoices.length > 0 || isLoadingRoutes) && (
-            <section className="w-[min(330px,calc(100vw-1.5rem))] rounded-2xl border bg-card/95 p-3 shadow-lg backdrop-blur-md" aria-label="Route options">
-              <button type="button" aria-expanded={showRouteChoices} onClick={() => setShowRouteChoices(!showRouteChoices)}
-                className="flex w-full items-center justify-between gap-2 text-left text-sm font-semibold">
-                <span className="flex items-center gap-2"><RouteIcon className="size-4 text-primary" />
-                  {showSharedOnly ? "Leader's route" : "Route options"}
-                </span>
-                {showRouteChoices ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
-              </button>
-              {showRouteChoices && (
-                <div className="mt-2 space-y-2">
-                  {isLoadingRoutes && <p role="status" className="text-xs text-muted-foreground">Finding driving routes...</p>}
-                  {!isLoadingRoutes && !showSharedOnly && currentSearch?.options.length === 1 && currentSearch.options[0].route.mode === "routed" && !via && (
-                    <p className="text-xs text-muted-foreground">The router found one driving route for these points.</p>
-                  )}
-                  <div className="space-y-1.5">
-                    {routeChoices.map(({ id, route, label, fastest, color }) => (
-                      <Button type="button" key={id} variant={route === selectedRoute ? "secondary" : "outline"} size="sm"
-                        aria-pressed={route === selectedRoute} onClick={() => handleSelectRoute(route)}
-                        className="h-auto min-h-10 w-full flex-wrap justify-start gap-x-2 gap-y-1 px-2.5 py-2 text-xs">
-                        <span aria-hidden="true" className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: route.mode === "direct" ? "#fbbf24" : color }} />
-                        <span className="mr-auto font-semibold">{label}</span>
-                        {route.mode === "routed" && <span className="flex items-center gap-1"><Clock className="size-3" />{formatDuration(route.duration)}</span>}
-                        <span className="text-muted-foreground">{formatDistance(route.distance)}</span>
-                        {fastest && <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">Fastest</Badge>}
-                      </Button>
-                    ))}
-                  </div>
-                  {!isLeader && !sharedRoute && <p className="text-xs text-muted-foreground">Preview only. The leader chooses the shared route.</p>}
-                  {isLeader && (
-                    <div className="space-y-2">
-                      {currentSearch?.viaMessage && <p role="status" className="text-xs text-muted-foreground">{currentSearch.viaMessage}</p>}
-                      {routeOrigin && destination && (
-                        <div className="flex flex-wrap gap-2">
-                          <Button type="button" variant="ghost" size="sm" onClick={() => handlePickPin("via")}>
-                            <MapPin className="mr-1 size-3.5" />{via ? "Move via pin" : "Try another road"}
-                          </Button>
-                          {via && <Button type="button" variant="ghost" size="sm" onClick={() => setViaPin(null)}>Remove via pin</Button>}
-                        </div>
-                      )}
-                      {canShareSelectedRoute && (
-                        <Button type="button" size="sm" className="w-full" disabled={sharingRoute} onClick={() => void handleShareRoute()}>
-                          {sharingRoute ? "Sharing..." : "Share with convoy"}
-                        </Button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-            </section>
           )}
-        </div>
-
-        <div className="absolute top-3 left-1/2 z-30 w-[min(680px,92vw)] -translate-x-1/2">
-          {pinTarget ? (
-            <div className="flex items-center justify-between gap-3 rounded-xl border bg-card/95 px-4 py-3 shadow-lg" role="status">
-              <p className="text-sm font-semibold">{pinTarget === "via" ? "Tap a road the convoy should pass through." : `Tap the map to place the ${pinTarget === "from" ? "starting point" : "destination"}.`}</p>
-              <Button type="button" size="sm" variant="outline" onClick={() => setPinTarget(null)}>Cancel</Button>
+          {!pinTarget && plannerMinimized && !locationPanelOpen && (
+            <ConvoyTurnBanner route={selectedRoute} position={originMode === "live" ? liveFix ?? (stale ? myLocation : null) : null}
+              speedKph={originMode === "live" ? liveFix?.speed ?? null : null} is3D={is3D}
+              locationStale={originMode === "live" && Boolean(stale && myLocation)}
+              offline={connection !== "online"} rerouteStatus={rerouteStatus} updatedRoute={Boolean(activeDetour)}
+              onPlanRoute={() => { setLocationPanelOpen(false); setPlannerMinimized(false); }} />
+          )}
+          {(connection === "offline" || connection === "limited" || basemapUnavailable) && (
+            <div role="status" className="pointer-events-none absolute right-3 top-3 z-20 max-w-[55%] rounded-lg border bg-card/95 px-2.5 py-1.5 text-right text-xs text-muted-foreground shadow-sm">
+              <span className="font-semibold text-foreground">Route-only view</span>
+              <span className="block">{connection !== "online" ? "Live map and members unavailable" : "Map tiles unavailable"}</span>
+              {basemapUnavailable && connection === "online" && <button type="button"
+                className="pointer-events-auto mr-2 underline" onClick={() => setBasemapUnavailable(false)}>Retry map</button>}
+              <a className="pointer-events-auto underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap</a>
             </div>
-          ) : plannerMinimized ? (
-            <button
-              type="button"
-              className="flex w-full items-center justify-between gap-3 rounded-xl border bg-card/95 px-4 py-3 text-left shadow-lg backdrop-blur-md transition-colors hover:bg-card"
-              onClick={() => setPlannerMinimized(false)}
-            >
-              <div className="min-w-0">
-                <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                  Route Planner
-                </p>
-                <p className="truncate text-sm font-semibold">
-                  {routeOriginLabel} to {routeDestinationLabel}
-                </p>
-                {routeError && <p className="mt-1 text-xs text-amber-700">{routeError}</p>}
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                {routeInfo?.durationMin != null && (
-                  <span className="rounded-full border px-2 py-1 text-[11px] text-muted-foreground">
-                    {Math.round(routeInfo.durationMin)} min
-                  </span>
-                )}
-                <ChevronDown className="h-4 w-4 text-muted-foreground" />
-              </div>
-            </button>
-          ) : (
-            <form
-              className="max-h-[calc(100dvh-16rem)] space-y-2 overflow-y-auto rounded-xl border bg-card/95 p-3 shadow-lg backdrop-blur-md"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void handleApplyRouteSearch();
-              }}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                  Route Planner
-                </p>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="h-8 w-8 shrink-0"
-                  aria-label="Minimize route planner"
-                  onClick={() => setPlannerMinimized(true)}
-                >
-                  <ChevronUp className="h-4 w-4" />
-                </Button>
-              </div>
-
-              <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
-                <div className="space-y-1">
-                  <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                    From
-                  </p>
-                  <Input
-                    placeholder="Search a place or enter coordinates"
-                    value={originInput}
-                    aria-label="Starting point"
-                    onFocus={(event) => { if (originMode === "live") event.currentTarget.select(); }}
-                    onChange={(event) => handleOriginInputChange(event.target.value)}
-                    className="flex-1"
-                    disabled={applyingRoute}
-                  />
-                  <Button type="button" variant="ghost" size="sm" onClick={() => handlePickPin("from")} disabled={!mapReady || applyingRoute}>
-                    <MapPin className="mr-1.5 size-3.5" /> Pin start
+          )}
+          {!pinTarget && locationPanelOpen && (
+            <div className="absolute left-3 top-20 z-30 max-h-[calc(100%-6rem)] overflow-y-auto">
+              <div id="convoy-location-panel" className="w-[min(360px,calc(100vw-1.5rem))] space-y-3 rounded-2xl border bg-card/95 p-4 shadow-lg backdrop-blur-md">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p role="status" className="text-sm font-semibold">{locationStatusMessage}</p>
+                    {locationError && (
+                      <p className="mt-1 text-xs text-destructive">{locationError}</p>
+                    )}
+                    {locationCoordinatesLabel && (
+                      <p className="mt-1 text-xs text-muted-foreground">{locationCoordinatesLabel}</p>
+                    )}
+                    {locationHint && (
+                      <p className="mt-1 text-xs text-muted-foreground">{locationHint}</p>
+                    )}
+                    <div className="mt-2 flex flex-wrap gap-2 text-[11px] text-muted-foreground">
+                      {retryCount > 0 && <span className="rounded-full border px-2 py-1">Retries: {retryCount}</span>}
+                      {locationSourceLabel && <span className="rounded-full border px-2 py-1">{locationSourceLabel}</span>}
+                      <span className="rounded-full border px-2 py-1">
+                        Permission: {locationPermissionState}
+                      </span>
+                    </div>
+                  </div>
+                  {locationLoading && <Loader2 className="mt-0.5 size-4 animate-spin text-muted-foreground" />}
+                  <Button type="button" size="icon" variant="ghost" className="size-8 shrink-0" aria-label="Close location panel"
+                    onClick={() => { setRecenterRequested(false); setLocationPanelOpen(false); }}>
+                    <ChevronUp />
                   </Button>
                 </div>
 
-                <div className="space-y-1">
-                  <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                    To
-                  </p>
-                  <Input
-                    aria-label="Destination"
-                    placeholder="Search a place or enter coordinates"
-                    value={destInput}
-                    onChange={(event) => {
-                      setPlannerMinimized(false);
-                      setDestinationDraft(event.target.value);
-                      setSelectedDestination(null);
-                      setPlannerError(null);
-                    }}
-                    className="flex-1"
-                    disabled={applyingRoute}
-                  />
-                  <Button type="button" variant="ghost" size="sm" onClick={() => handlePickPin("to")} disabled={!mapReady || applyingRoute}>
-                    <MapPin className="mr-1.5 size-3.5" /> Pin destination
-                  </Button>
-                </div>
-
-                <div className="flex items-end gap-2">
+                <div className="mt-3 flex flex-wrap gap-2">
                   <Button
-                    type="button"
                     size="sm"
-                    variant={originMode === "live" ? "secondary" : "outline"}
-                    onClick={handleUseLiveOrigin}
-                    disabled={applyingRoute || Boolean(environmentError) || locationPhase === "requesting"}
+                    variant="secondary"
+                    onClick={handleRetryLocationAccess}
+                    disabled={Boolean(environmentError) || locationPhase === "requesting"}
+                    aria-pressed={liveFix ? cameraMode === "follow" : undefined}
                     className="gap-2"
                   >
                     <LocateFixed className="h-4 w-4" />
-                    My location
+                    {liveFix ? cameraMode === "follow" ? "Stop following" : "Follow my location"
+                      : needsPermission ? "Enable location" : "Retry location"}
                   </Button>
-                  <Button
-                    type="submit"
-                    size="sm"
-                    disabled={!destInput.trim() || applyingRoute}
-                    className="gap-2"
-                  >
-                    <Navigation className="h-4 w-4" />
-                    {applyingRoute ? "Saving..." : "Go"}
-                  </Button>
+                  {!liveFix && originMode === "live" && (
+                    <Button size="sm" variant="outline" onClick={() => {
+                      setLocationPanelOpen(false);
+                      setPlannerMinimized(false);
+                      handleOriginInputChange("");
+                    }}>
+                      Choose starting point
+                    </Button>
+                  )}
                 </div>
+                {!is3D && mapInstance && <ViewportHud map={mapInstance} />}
               </div>
+            </div>
+          )}
 
-              <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
-                <Badge variant={originMode === "live" ? "secondary" : "outline"} className="text-[10px]">
-                  {originMode === "live" ? liveFix ? "Live start" : "Start needed" : "Custom start"}
-                </Badge>
-                <span>
-                  {originMode === "live"
-                    ? liveFix
-                      ? "Your starting point follows your live location."
-                      : liveOriginWaitingMessage
-                    : manualOrigin?.name || "Search for where you're starting from."}
-                </span>
-              </div>
-
-              {(searchingOrigin || searchingDest) && (
-                <p className="text-xs text-muted-foreground">
-                  {searchingOrigin ? "Searching starting point…" : "Searching destination…"}
-                </p>
-              )}
-
-              {(originSearchFailed || destinationSearchFailed) && (
-                <p className="text-xs text-amber-700">Place search is unavailable. Enter latitude, longitude or pin the point on the map.</p>
-              )}
-              {selectedDestination && <p className="text-xs text-muted-foreground">Destination selected. Tap Go to use it.</p>}
-
-              {originSuggestions.length > 0 && (
-                <div className="max-h-56 overflow-auto rounded-lg border bg-popover shadow">
-                  {originSuggestions.map((suggestion, index) => (
-                    <button
-                      key={`${suggestion.display_name}-origin-${index}`}
-                      type="button"
-                      className="flex w-full items-start justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-muted"
-                      onClick={() => void handleSelectOrigin(suggestion)}
-                    >
-                      <span className="min-w-0 flex-1">{suggestion.display_name}</span>
-                      {suggestion.category && (
-                        <Badge variant="outline" className="shrink-0 text-[10px]">
-                          {suggestion.category}
-                        </Badge>
-                      )}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {destSuggestions.length > 0 && (
-                <div className="max-h-56 overflow-auto rounded-lg border bg-popover shadow">
-                  {destSuggestions.map((suggestion, index) => (
-                    <button
-                      key={`${suggestion.display_name}-${index}`}
-                      type="button"
-                      className="flex w-full items-start justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-muted"
-                      onClick={() => void handleSelectDestination(suggestion)}
-                    >
-                      <span className="min-w-0 flex-1">{suggestion.display_name}</span>
-                      {suggestion.category && (
-                        <Badge variant="outline" className="shrink-0 text-[10px]">
-                          {suggestion.category}
-                        </Badge>
-                      )}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {!destInput.trim() && (
-                <div className="rounded-lg border bg-muted/40 p-3">
-                  <div className="mb-3 flex items-center justify-between gap-2">
-                    <p className="text-xs font-medium text-muted-foreground">
-                      Quick destination picks
-                    </p>
-                    <Badge variant="secondary" className="text-[10px]">
-                      Tourist spots
-                    </Badge>
+          {!pinTarget && !plannerMinimized && (
+            <div id="convoy-route-panel" className="absolute left-3 top-20 z-30 w-[min(420px,calc(100vw-1.5rem))] max-h-[calc(100%-6rem)] space-y-2 overflow-y-auto">
+              <form
+                className="space-y-3 rounded-2xl border bg-card/95 p-4 shadow-lg backdrop-blur-md"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void handleApplyRouteSearch();
+                }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-semibold">Route planner</h2>
+                    <p className="truncate text-xs text-muted-foreground">{routeOriginLabel} to {routeDestinationLabel}</p>
                   </div>
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    {quickDestinationSuggestions.map((suggestion) => (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8 shrink-0"
+                    aria-label="Minimize route planner"
+                    onClick={() => setPlannerMinimized(true)}
+                  >
+                    <ChevronUp className="h-4 w-4" />
+                  </Button>
+                </div>
+
+                <div className="grid gap-2">
+                  <div className="space-y-1">
+                    <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                      From
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <Input
+                        placeholder="Search or enter coordinates"
+                        value={originInput}
+                        aria-label="Starting point"
+                        onFocus={(event) => { if (originMode === "live") event.currentTarget.select(); }}
+                        onChange={(event) => handleOriginInputChange(event.target.value)}
+                        className="min-w-0 flex-1"
+                        disabled={applyingRoute}
+                      />
+                      <Button type="button" variant="outline" size="icon" aria-label="Pin start" title="Pin start"
+                        className="shrink-0 hover:bg-muted hover:text-foreground" onClick={() => handlePickPin("from")} disabled={!mapReady || applyingRoute}>
+                        <MapPin />
+                      </Button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                      To
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <Input
+                        aria-label="Destination"
+                        placeholder="Search or enter coordinates"
+                        value={destInput}
+                        onChange={(event) => {
+                          setPlannerMinimized(false);
+                          setDestinationDraft(event.target.value);
+                          setSelectedDestination(null);
+                          setPlannerError(null);
+                        }}
+                        className="min-w-0 flex-1"
+                        disabled={applyingRoute}
+                      />
+                      <Button type="button" variant="outline" size="icon" aria-label="Pin destination" title="Pin destination"
+                        className="shrink-0 hover:bg-muted hover:text-foreground" onClick={() => handlePickPin("to")} disabled={!mapReady || applyingRoute}>
+                        <MapPin />
+                      </Button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-end gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={originMode === "live" ? "secondary" : "outline"}
+                      onClick={handleUseLiveOrigin}
+                      disabled={applyingRoute || Boolean(environmentError) || locationPhase === "requesting"}
+                      className="gap-2"
+                    >
+                      <LocateFixed className="h-4 w-4" />
+                      My location
+                    </Button>
+                    <Button
+                      type="submit"
+                      size="sm"
+                      disabled={!destInput.trim() || applyingRoute}
+                      className="gap-2"
+                    >
+                      <Navigation className="h-4 w-4" />
+                      {applyingRoute ? "Saving..." : "Go"}
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
+                  <Badge variant={originMode === "live" ? "secondary" : "outline"} className="text-[10px]">
+                    {originMode === "live" ? liveFix ? "Live start" : "Start needed" : "Custom start"}
+                  </Badge>
+                  <span>
+                    {originMode === "live"
+                      ? liveFix
+                        ? "Your starting point follows your live location."
+                        : liveOriginWaitingMessage
+                      : manualOrigin?.name || "Search for where you're starting from."}
+                  </span>
+                </div>
+
+                {(searchingOrigin || searchingDest) && (
+                  <p className="text-xs text-muted-foreground">
+                    {searchingOrigin ? "Searching starting point…" : "Searching destination…"}
+                  </p>
+                )}
+
+                {(originSearchFailed || destinationSearchFailed) && (
+                  <p className="text-xs text-amber-700">Place search is unavailable. Enter latitude, longitude or pin the point on the map.</p>
+                )}
+                {selectedDestination && <p className="text-xs text-muted-foreground">Destination selected. Tap Go to use it.</p>}
+
+                {originSuggestions.length > 0 && (
+                  <div className="max-h-56 overflow-auto rounded-lg border bg-popover shadow">
+                    {originSuggestions.map((suggestion, index) => (
                       <button
-                        key={suggestion.display_name}
+                        key={`${suggestion.display_name}-origin-${index}`}
                         type="button"
-                        className="rounded-lg border bg-background px-3 py-2 text-left transition-colors hover:bg-muted"
-                        onClick={() => void handleSelectDestination(suggestion)}
+                        className="flex w-full items-start justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-muted"
+                        onClick={() => void handleSelectOrigin(suggestion)}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="line-clamp-2 text-sm font-medium">
-                            {suggestion.display_name}
-                          </span>
-                          {suggestion.category && (
-                            <Badge variant="outline" className="shrink-0 text-[10px]">
-                              {suggestion.category}
-                            </Badge>
-                          )}
-                        </div>
+                        <span className="min-w-0 flex-1">{suggestion.display_name}</span>
+                        {suggestion.category && (
+                          <Badge variant="outline" className="shrink-0 text-[10px]">
+                            {suggestion.category}
+                          </Badge>
+                        )}
                       </button>
                     ))}
                   </div>
-                </div>
-              )}
+                )}
 
-              {routeInfo && (
-                <div className="flex flex-wrap gap-3 text-sm text-muted-foreground">
-                  <span className="flex items-center gap-1">
-                    <Ruler className="h-4 w-4" />
-                    {routeInfo.distanceKm.toFixed(1)} km
-                  </span>
-                  {routeInfo.durationMin !== null && (
+                {destSuggestions.length > 0 && (
+                  <div className="max-h-56 overflow-auto rounded-lg border bg-popover shadow">
+                    {destSuggestions.map((suggestion, index) => (
+                      <button
+                        key={`${suggestion.display_name}-${index}`}
+                        type="button"
+                        className="flex w-full items-start justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-muted"
+                        onClick={() => void handleSelectDestination(suggestion)}
+                      >
+                        <span className="min-w-0 flex-1">{suggestion.display_name}</span>
+                        {suggestion.category && (
+                          <Badge variant="outline" className="shrink-0 text-[10px]">
+                            {suggestion.category}
+                          </Badge>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {!destInput.trim() && (
+                  <div className="rounded-lg border bg-muted/40 p-3">
+                    <div className="mb-3 flex items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-muted-foreground">
+                        Quick destination picks
+                      </p>
+                      <Badge variant="secondary" className="text-[10px]">
+                        Tourist spots
+                      </Badge>
+                    </div>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {quickDestinationSuggestions.map((suggestion) => (
+                        <button
+                          key={suggestion.display_name}
+                          type="button"
+                          className="rounded-lg border bg-background px-3 py-2 text-left transition-colors hover:bg-muted"
+                          onClick={() => void handleSelectDestination(suggestion)}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="line-clamp-2 text-sm font-medium">
+                              {suggestion.display_name}
+                            </span>
+                            {suggestion.category && (
+                              <Badge variant="outline" className="shrink-0 text-[10px]">
+                                {suggestion.category}
+                              </Badge>
+                            )}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {routeInfo && (
+                  <div className="flex flex-wrap gap-3 text-sm text-muted-foreground">
                     <span className="flex items-center gap-1">
-                      <Clock className="h-4 w-4" />
-                      {Math.round(routeInfo.durationMin)} min
+                      <Ruler className="h-4 w-4" />
+                      {routeInfo.distanceKm.toFixed(1)} km
                     </span>
+                    {routeInfo.durationMin !== null && (
+                      <span className="flex items-center gap-1">
+                        <Clock className="h-4 w-4" />
+                        {Math.round(routeInfo.durationMin)} min
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {(plannerError || routeError) && <p role="status" className="text-xs text-amber-700">{plannerError ?? routeError}</p>}
+
+              </form>
+              {(routeChoices.length > 0 || isLoadingRoutes) && (
+                <section className="rounded-2xl border bg-card/95 p-4 shadow-lg backdrop-blur-md" aria-label="Route options">
+                  <button type="button" aria-expanded={showRouteChoices} onClick={() => setShowRouteChoices(!showRouteChoices)}
+                    className="flex w-full items-center justify-between gap-2 text-left text-sm font-semibold">
+                    <span className="flex items-center gap-2"><RouteIcon className="size-4 text-primary" />
+                      {activeDetour ? "Navigation route" : showSharedOnly ? "Leader's route" : "Route options"}
+                    </span>
+                    {showRouteChoices ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
+                  </button>
+                  {showRouteChoices && (
+                    <div className="mt-2 space-y-2">
+                      {isLoadingRoutes && <p role="status" className="text-xs text-muted-foreground">Finding driving routes...</p>}
+                      {!isLoadingRoutes && !showSharedOnly && currentSearch?.options.length === 1 && currentSearch.options[0].route.mode === "routed" && !via && (
+                        <p className="text-xs text-muted-foreground">The router found one driving route for these points.</p>
+                      )}
+                      {activeDetour && <p className="text-xs text-muted-foreground">
+                        Updated from your location on this device.{showSharedOnly ? " The leader's shared route stays unchanged." : ""}
+                      </p>}
+                      <div className="space-y-1.5">
+                        {routeChoices.map(({ id, route, label, fastest, color }) => (
+                          <Button type="button" key={id} variant={route === selectedRoute ? "secondary" : "outline"} size="sm"
+                            aria-pressed={route === selectedRoute} onClick={() => handleSelectRoute(route)}
+                            className="h-auto min-h-10 w-full flex-wrap justify-start gap-x-2 gap-y-1 px-2.5 py-2 text-xs">
+                            <span aria-hidden="true" className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: route.mode === "direct" ? "#fbbf24" : color }} />
+                            <span className="mr-auto font-semibold">{label}</span>
+                            {route.mode === "routed" && <span className="flex items-center gap-1"><Clock className="size-3" />{formatDuration(route.duration)}</span>}
+                            <span className="text-muted-foreground">{formatDistance(route.distance)}</span>
+                            {fastest && <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">Fastest</Badge>}
+                          </Button>
+                        ))}
+                      </div>
+                      {!isLeader && !sharedRoute && <p className="text-xs text-muted-foreground">Preview only. The leader chooses the shared route.</p>}
+                      {isLeader && (
+                        <div className="space-y-2">
+                          {currentSearch?.viaMessage && <p role="status" className="text-xs text-muted-foreground">{currentSearch.viaMessage}</p>}
+                          {routeOrigin && destination && (
+                            <div className="flex flex-wrap gap-2">
+                              <Button type="button" variant="ghost" size="sm" onClick={() => handlePickPin("via")}>
+                                <MapPin className="mr-1 size-3.5" />{via ? "Move via pin" : "Try another road"}
+                              </Button>
+                              {via && <Button type="button" variant="ghost" size="sm" onClick={() => setViaPin(null)}>Remove via pin</Button>}
+                            </div>
+                          )}
+                          {canShareSelectedRoute && (
+                            <Button type="button" size="sm" className="w-full" disabled={sharingRoute} onClick={() => void handleShareRoute()}>
+                              {sharingRoute ? "Sharing..." : "Share with convoy"}
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   )}
-                </div>
+                </section>
               )}
-
-              {(plannerError || routeError) && <p role="status" className="text-xs text-amber-700">{plannerError ?? routeError}</p>}
-
-            </form>
+            </div>
           )}
-        </div>
+          {pinTarget && (
+            <div className="absolute left-1/2 top-3 z-30 w-[min(680px,92vw)] -translate-x-1/2">
+              <div className="flex items-center justify-between gap-3 rounded-xl border bg-card/95 px-4 py-3 shadow-lg" role="status">
+                <p className="text-sm font-semibold">{pinTarget === "via" ? "Tap a road the convoy should pass through." : `Tap the map to place the ${pinTarget === "from" ? "starting point" : "destination"}.`}</p>
+                <Button type="button" size="sm" variant="outline" onClick={() => setPinTarget(null)}>Cancel</Button>
+              </div>
+            </div>
+          )}
+        </AppMap>
+
 
         {isLoadingRoutes && (
           <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-background/20">

@@ -469,6 +469,9 @@ export default function MapExamplesSection({
           icon={Settings2}
         >
           <AdvancedUsageExample />
+          <a className="mt-3 inline-flex items-center gap-2 text-sm font-medium underline" href="/geomapperph">
+            Open the Gitagum planning map
+          </a>
         </ExampleCard>
       </div>
 

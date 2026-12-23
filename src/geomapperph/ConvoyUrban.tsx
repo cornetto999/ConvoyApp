@@ -4,10 +4,11 @@ import type { MapMouseEvent, MapGeoJSONFeature } from "maplibre-gl";
 import { MapPopup, useMap, type MapRef } from "@/components/ui/map";
 import { Button } from "@/components/ui/button";
 import { DEFAULT_HEIGHT, type Position } from "./data";
-import { LayerPanel, Legend } from "./MapTools";
+import { LayerPanel } from "./MapTools";
 import { initialLayers, type Layers } from "./style";
 import { featureAnchor, tileDetails, tileLayers, volumeBase, volumeColor, volumeHeight } from "./tile-buildings";
 import { perspective, transitionMs, useOrbit, useTerrain } from "./use-urban-layers";
+import { readLayerPreferences, saveLayerPreferences } from "./convoy-layer-preferences";
 
 type Picked = {
   center: Position;
@@ -100,7 +101,7 @@ function TileScene({ map, enabled, suspended, onExplore, settings, setSettings, 
   const mode = enabled && !suspended;
   const volumes = enabled && settings.buildings;
   useOrbit(map, mode && orbit, selected?.center, setOrbit);
-  useTerrain(map, enabled && settings.terrain, setSettings);
+  const terrain = useTerrain(map, enabled && settings.terrain);
 
   useEffect(() => {
     if (!mode) { setShow(false); setOrbit(false); }
@@ -242,11 +243,14 @@ function TileScene({ map, enabled, suspended, onExplore, settings, setSettings, 
   };
   return (
     <>
-      <div className="absolute right-3 top-24 z-30 flex max-h-[calc(100%-8.5rem)] flex-col items-end gap-2">
-        <Button type="button" variant="secondary" size="sm" aria-expanded={show} className="shrink-0 shadow-md" onClick={() => setShow(!show)}>
-          {show ? <X /> : <Layers3 />}3D Layers
+      <div className="convoy-urban-tools absolute right-3 top-3 z-30 flex flex-col items-end gap-2">
+        <Button type="button" variant="outline" size="icon" aria-label="3D Layers" title="3D layers"
+          aria-expanded={show} aria-controls="convoy-urban-layers"
+          className="size-12 shrink-0 rounded-2xl bg-card/95 shadow-lg backdrop-blur-md hover:bg-muted hover:text-foreground" onClick={() => setShow(!show)}>
+          {show ? <X className="size-5" /> : <Layers3 className="size-5" />}
         </Button>
-        {show && <div className="w-[min(286px,calc(100vw-2rem))] overflow-y-auto overscroll-contain rounded-xl border bg-card p-4 font-sans text-foreground shadow-xl">
+        {show && <div id="convoy-urban-layers" className="max-h-[calc(100dvh-16rem)] w-[min(286px,calc(100vw-2rem))] overflow-y-auto overscroll-contain rounded-2xl border bg-card p-4 font-sans text-foreground shadow-xl">
+          <h2 className="mb-3 text-sm font-semibold">3D layers</h2>
           <div className="mb-3 flex justify-between gap-1" onClick={() => explore.current?.()}>
             <Button variant="outline" size="icon" aria-label="Rotate left" onClick={() => camera(map.getPitch(), map.getBearing() - 30)}><RotateCcw /></Button>
             <Button variant="outline" size="icon" aria-label="Rotate right" onClick={() => camera(map.getPitch(), map.getBearing() + 30)}><RotateCw /></Button>
@@ -256,14 +260,20 @@ function TileScene({ map, enabled, suspended, onExplore, settings, setSettings, 
               onClick={() => { setOrbit(!orbit); setShow(false); }}><Orbit /></Button>
           </div>
           <Button className="mb-3 w-full" size="sm" variant="outline" onClick={() => camera(perspective.pitch, perspective.bearing)}>Reset 3D camera</Button>
-          <LayerPanel layers={settings} update={setSettings} fallback={fallback} setFallback={setFallback} mode3D context={Boolean(base)} boundaryLabel="Administrative Boundaries" />
-          {settings.categories && <div className="mt-4 border-t pt-3"><Legend /></div>}
+          <Button className="mb-3 w-full" size="sm" variant="outline"
+            onClick={() => { setSettings({ ...initialLayers }); setFallback(DEFAULT_HEIGHT); }}>Reset layer settings</Button>
+          <LayerPanel layers={settings} update={setSettings} fallback={fallback} setFallback={setFallback} mode3D context={Boolean(base)} boundaryLabel="Administrative Boundaries" showLegend />
+          {terrain.unavailable && <p role="status" className="mt-3 text-xs text-muted-foreground">
+            Terrain is unavailable. <button type="button" className="font-medium text-foreground underline" onClick={terrain.retry}>Retry terrain</button>
+          </p>}
           <p className="mt-3 text-xs text-muted-foreground">Coverage, heights and classifications vary by location. Unrecorded heights are estimates.</p>
         </div>}
-        {!show && orbit && <Button size="sm" variant="secondary" onClick={() => setOrbit(false)}><Orbit />Stop orbit</Button>}
+        {!show && orbit && <Button size="icon" variant="outline" className="size-12 rounded-2xl bg-card shadow-lg"
+          title="Stop orbit" aria-label="Stop orbit" onClick={() => setOrbit(false)}><Orbit /></Button>}
       </div>
-      {!near && volumes && <Button className="absolute bottom-10 left-1/2 z-10 -translate-x-1/2 shadow-lg" variant="secondary" size="sm"
-        onClick={() => { setOrbit(false); explore.current?.(); map.zoomTo(16.8, { duration: 1000 }); }}><Box />Zoom to buildings</Button>}
+      {!near && volumes && <Button className="absolute bottom-16 right-3 z-10 size-12 rounded-2xl bg-card/95 shadow-lg"
+        variant="outline" size="icon" title="Zoom to buildings" aria-label="Zoom to buildings"
+        onClick={() => { setOrbit(false); explore.current?.(); map.zoomTo(16.8, { duration: 1000 }); }}><Box className="size-5" /></Button>}
       {!base && <p className="absolute bottom-20 left-1/2 z-10 -translate-x-1/2 rounded-lg bg-card p-2 text-xs">Building tiles unavailable in this style.</p>}
       {selected && <TilePopup selected={selected} fallback={fallback} close={() => { setOrbit(false); setSelected(null); }} />}
     </>
@@ -272,11 +282,13 @@ function TileScene({ map, enabled, suspended, onExplore, settings, setSettings, 
 
 export default function ConvoyUrban(props: Props) {
   const { map, isLoaded } = useMap();
-  const [settings, setSettings] = useState(initialLayers);
-  const [fallback, setFallback] = useState(DEFAULT_HEIGHT);
+  const [preferences] = useState(readLayerPreferences);
+  const [settings, setSettings] = useState(preferences.layers);
+  const [fallback, setFallback] = useState(preferences.fallback);
   const [selected, setSelected] = useState<Picked | null>(null);
   const [activated, setActivated] = useState(props.enabled);
   useEffect(() => { if (props.enabled) setActivated(true); }, [props.enabled]);
+  useEffect(() => { saveLayerPreferences(settings, fallback); }, [settings, fallback]);
   if (!map || !isLoaded || !(activated || props.enabled)) return null;
   return <TileScene {...props} {...{ map, settings, setSettings, fallback, setFallback, selected, setSelected }} />;
 }

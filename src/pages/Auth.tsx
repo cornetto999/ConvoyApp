@@ -31,8 +31,10 @@ import {
 import { toast } from "sonner";
 import { Navigation, Route, Users, Zap } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
-import { Eye, EyeOff } from "lucide-react";
+import { ArrowRight, CheckCircle2, CircleAlert, Eye, EyeOff, Loader2, Mail, RotateCw } from "lucide-react";
 import { emailAddressSchema } from "@/lib/email";
+import { useEmailDomainCheck } from "@/hooks/use-email-domain-check";
+import { cn } from "@/lib/utils";
 
 const LOCATION_PROMPT_SEEN_KEY = "convoy.location_prompt_seen";
 const RESET_COOLDOWN_MS = 60_000;
@@ -84,6 +86,10 @@ export default function Auth() {
   const navigate = useNavigate();
   const emailResult = emailAddressSchema.safeParse(email);
   const emailError = emailTouched && !emailResult.success ? emailResult.error.issues[0].message : null;
+  const emailDomain = mode === "sign-up" && emailResult.success ? emailResult.data.split("@")[1].toLowerCase() : "";
+  const domainCheck = useEmailDomainCheck(emailDomain);
+  const domainInvalid = domainCheck.status === "invalid";
+  const signupReady = mode !== "sign-up" || (emailResult.success && domainCheck.status === "valid");
   const resetCoolingDown = resetCooldownEmail === email.trim().toLowerCase();
 
   const markLocationPromptSeen = () => {
@@ -213,7 +219,7 @@ export default function Auth() {
     e.preventDefault();
     if (submitting || (isForgotPassword && resetCoolingDown)) return;
     setEmailTouched(true);
-    if (!emailResult.success) return;
+    if (!emailResult.success || !signupReady) return;
     const address = emailResult.data;
     setAuthError(null);
     setSubmitting(true);
@@ -285,7 +291,7 @@ export default function Auth() {
                   ? "Enter your email to request a password reset link."
                   : isLogin
                     ? "Enter your credentials to access your convoys"
-                    : "Enter your details to get started."}
+                    : "Your next trip starts here. Set up your driver profile."}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -332,13 +338,15 @@ export default function Auth() {
               )}
 
               {/* Email form */}
-              <form onSubmit={handleSubmit} className="space-y-4">
+              <form onSubmit={handleSubmit} className="space-y-5">
                 {mode === "sign-up" && (
                   <div className="space-y-2">
                     <Label htmlFor="displayName">Display Name</Label>
                     <Input
                       id="displayName"
-                      placeholder="Road Warrior"
+                      placeholder="What should we call you?"
+                      className="h-12 rounded-xl"
+                      autoComplete="nickname"
                       value={displayName}
                       onChange={(e) => setDisplayName(e.target.value)}
                       required
@@ -346,29 +354,75 @@ export default function Auth() {
                     />
                   </div>
                 )}
-                <div className="space-y-2">
-                  <Label htmlFor="email">Email</Label>
-                  <Input
-                    id="email"
-                    type="email"
-                    placeholder="driver@convoy.app"
-                    value={email}
-                    onChange={(e) => {
-                      setEmail(e.target.value);
-                      setAuthError(null);
-                      setResetRequested(false);
-                    }}
-                    onBlur={() => setEmailTouched(true)}
-                    aria-invalid={Boolean(emailError)}
-                    aria-describedby={emailError ? "email-error" : mode === "sign-up" ? "email-hint" : undefined}
-                    autoComplete="email"
-                    disabled={submitting}
-                    required
-                  />
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor="email">Email</Label>
+                    {mode === "sign-up" && domainCheck.status === "valid" && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                        <CheckCircle2 className="h-3 w-3" aria-hidden="true" /> Checked
+                      </span>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+                    <Input
+                      id="email"
+                      type="email"
+                      placeholder="you@example.com"
+                      value={email}
+                      onChange={(e) => {
+                        setEmail(e.target.value);
+                        setAuthError(null);
+                        setResetRequested(false);
+                      }}
+                      onBlur={() => setEmailTouched(true)}
+                      aria-invalid={Boolean(emailError) || domainInvalid}
+                      aria-describedby={emailError ? "email-error" : mode === "sign-up" ? "email-check" : undefined}
+                      autoComplete="email"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      disabled={submitting}
+                      required
+                      className={cn("h-12 rounded-xl pl-10 pr-11 transition-colors", {
+                        "border-emerald-500/60 bg-emerald-500/[0.03] focus-visible:ring-emerald-500/30": domainCheck.status === "valid",
+                        "border-destructive/60 focus-visible:ring-destructive/30": Boolean(emailError) || domainInvalid,
+                      })}
+                    />
+                    <div className="pointer-events-none absolute inset-y-0 right-3.5 flex items-center" aria-hidden="true">
+                      {domainCheck.status === "checking" ? <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+                        : domainCheck.status === "valid" ? <CheckCircle2 className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
+                        : emailError || domainInvalid ? <CircleAlert className="h-4 w-4 text-destructive" /> : null}
+                    </div>
+                  </div>
                   {emailError ? (
                     <p id="email-error" role="alert" className="text-sm text-destructive">{emailError}</p>
                   ) : mode === "sign-up" ? (
-                    <p id="email-hint" className="text-xs text-muted-foreground">Use an email address you can access for password recovery.</p>
+                    <div id="email-check" role="status" aria-live="polite" className={cn("rounded-xl border px-3.5 py-3 text-xs leading-relaxed transition-colors", {
+                      "border-border/60 bg-muted/30 text-muted-foreground": domainCheck.status === "idle" || domainCheck.status === "checking",
+                      "border-emerald-500/20 bg-emerald-500/5 text-emerald-800 dark:text-emerald-200": domainCheck.status === "valid",
+                      "border-destructive/20 bg-destructive/5 text-destructive": domainInvalid,
+                      "border-amber-500/25 bg-amber-500/5 text-amber-800 dark:text-amber-200": domainCheck.status === "unavailable",
+                    })}>
+                      <p className="font-medium">
+                        {domainCheck.status === "valid" ? "Email checks passed"
+                          : domainCheck.status === "checking" ? "Checking email domain…"
+                          : domainCheck.status === "invalid" ? domainCheck.reason === "not-found" ? "Email domain not found" : "This domain doesn't accept email"
+                          : domainCheck.status === "unavailable" ? "We couldn't check this domain"
+                          : "A quick check. No verification email."}
+                      </p>
+                      <p className="mt-0.5 opacity-80 break-words">
+                        {domainCheck.status === "valid" ? `The format looks right and ${emailDomain} has mail records. This doesn't verify the individual inbox.`
+                          : domainCheck.status === "checking" ? "Looking for mail records. This usually takes a moment."
+                          : domainInvalid ? "Check the part after @ for a typo, or use another email address."
+                          : domainCheck.status === "unavailable" ? "Check your connection and retry before creating your account."
+                          : "We'll check the format and mail domain as you type."}
+                      </p>
+                      {domainCheck.status === "unavailable" && (
+                        <button type="button" onClick={domainCheck.retry} className="mt-2 inline-flex min-h-8 items-center gap-1.5 rounded-md font-semibold underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                          <RotateCw className="h-3.5 w-3.5" aria-hidden="true" /> Retry email check
+                        </button>
+                      )}
+                    </div>
                   ) : null}
                 </div>
                 {!isForgotPassword && (
@@ -378,14 +432,14 @@ export default function Auth() {
                       <Input
                         id="password"
                         type={showPassword ? "text" : "password"}
-                        placeholder="••••••••"
+                        placeholder="Enter your password"
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
                         autoComplete={isLogin ? "current-password" : "new-password"}
                         disabled={submitting}
                         required
                         minLength={6}
-                        className="pr-10"
+                        className="h-12 rounded-xl pr-10"
                       />
                       <button
                         type="button"
@@ -404,10 +458,11 @@ export default function Auth() {
                     If an account exists for this email, look for a password reset link in your inbox or spam folder.
                   </p>
                 )}
-                <Button type="submit" className="w-full" disabled={submitting || (isForgotPassword && resetCoolingDown)}>
+                <Button type="submit" className="h-12 w-full gap-2 rounded-xl font-semibold shadow-sm" disabled={submitting || !signupReady || (isForgotPassword && resetCoolingDown)}>
                   {isForgotPassword
                     ? submitting ? "Requesting link..." : resetCoolingDown ? "Try again in a minute" : "Send reset link"
-                    : submitting ? "Loading..." : isLogin ? "Sign In" : "Create Account"}
+                    : submitting ? "Loading..." : isLogin ? "Sign In" : domainCheck.status === "checking" ? "Checking email…" : "Create Account"}
+                  {!submitting && mode === "sign-up" && signupReady && <ArrowRight className="h-4 w-4" aria-hidden="true" />}
                 </Button>
               </form>
 

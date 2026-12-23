@@ -35,14 +35,14 @@ export type Project = Inventory & {
 };
 
 export const colors = {
-  Residential: "#5595d7",
-  Commercial: "#eea344",
-  Institutional: "#9b81c8",
-  Industrial: "#bf7463",
-  Government: "#1aa894",
-  Educational: "#e4c348",
-  Religious: "#d776a2",
-  Unclassified: "#99a7b7",
+  Residential: "#4C9FE6",
+  Commercial: "#F3A43B",
+  Institutional: "#A58BE6",
+  Industrial: "#DB624B",
+  Government: "#20B39A",
+  Educational: "#E4CE42",
+  Religious: "#DF77AD",
+  Unclassified: "#9BA8B8",
 };
 export type Category = keyof typeof colors;
 

@@ -75,8 +75,8 @@
     --accent: 38 92% 50%;
     --accent-foreground: 0 0% 100%;
 
-    --destructive: 0 62% 30%;
-    --destructive-foreground: 210 40% 98%;
+    --destructive: 0 80% 65%;
+    --destructive-foreground: 222 47% 6%;
 
     --border: 217 19% 18%;
     --input: 217 19% 18%;
@@ -130,4 +130,8 @@
 
 .maplibregl-map:is(:fullscreen, [data-map-expanded]) .convoy-fullscreen-view {
   display: inline-flex;
+}
+
+.maplibregl-map:is(:fullscreen, [data-map-expanded]) .convoy-urban-tools {
+  top: 4.5rem;
 }

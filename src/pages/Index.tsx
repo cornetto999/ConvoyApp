@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -11,11 +11,15 @@ import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
 import { Navigation, Plus, LogIn, LogOut, Route, Users, ChevronRight, MapPin } from "lucide-react";
 import type { Convoy } from "@/types/convoy";
+import { useConnectionStatus } from "@/hooks/use-connection-status";
+import { getOfflineOwner } from "@/lib/offline-trips";
+import { CloudDownload } from "lucide-react";
 
 type ConvoyWithMemberCount = Convoy & { member_count: number; my_role: string };
 
 export default function Index() {
   const { user, profile, loading, signOut } = useAuth();
+  const connection = useConnectionStatus();
   const navigate = useNavigate();
   const [createOpen, setCreateOpen] = useState(false);
   const [joinOpen, setJoinOpen] = useState(false);
@@ -31,10 +35,12 @@ export default function Index() {
 
   // Redirect after render to avoid navigation during render (React warns otherwise)
   useEffect(() => {
-    if (!loading && !user) {
-      navigate("/login");
+    if (!loading && connection !== "checking" && connection !== "online" && getOfflineOwner()) {
+      navigate("/offline", { replace: true });
+    } else if (!loading && !user && connection !== "checking") {
+      navigate("/login", { replace: true });
     }
-  }, [loading, user, navigate]);
+  }, [connection, loading, user, navigate]);
 
   const loadMyConvoys = async () => {
     if (!user) return;
@@ -193,6 +199,9 @@ export default function Index() {
             <span className="font-bold text-lg tracking-tight">Convoy</span>
           </div>
           <div className="flex items-center gap-3">
+            <Button asChild variant="outline" size="sm">
+              <Link to="/offline"><CloudDownload className="mr-1 size-4" /> Offline routes</Link>
+            </Button>
             <span className="text-sm text-muted-foreground hidden sm:block">
               {profile?.display_name || user.email}
             </span>

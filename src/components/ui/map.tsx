@@ -87,6 +87,7 @@ function useResolvedTheme(themeProp?: "light" | "dark"): Theme {
 type MapContextValue = {
   map: MapLibreGL.Map | null;
   isLoaded: boolean;
+  isStyleReady: boolean;
 };
 
 const MapContext = createContext<MapContextValue | null>(null);
@@ -144,6 +145,8 @@ type MapProps = {
   onViewportChange?: (viewport: MapViewport) => void;
   /** Show a loading indicator on the map */
   loading?: boolean;
+  /** Hide the default overlay when the caller provides its own loading state. */
+  showLoadingIndicator?: boolean;
 } & Omit<MapLibreGL.MapOptions, "container" | "style">;
 
 function DefaultLoader() {
@@ -178,6 +181,7 @@ const Map = forwardRef<MapRef, MapProps>(function Map(
     viewport,
     onViewportChange,
     loading = false,
+    showLoadingIndicator = true,
     ...props
   },
   ref,
@@ -321,6 +325,7 @@ const Map = forwardRef<MapRef, MapProps>(function Map(
     () => ({
       map: mapInstance,
       isLoaded: isLoaded && isStyleLoaded,
+      isStyleReady: isStyleLoaded,
     }),
     [mapInstance, isLoaded, isStyleLoaded],
   );
@@ -331,7 +336,7 @@ const Map = forwardRef<MapRef, MapProps>(function Map(
         ref={containerRef}
         className={cn("relative h-full w-full", className)}
       >
-        {(!isLoaded || loading) && <DefaultLoader />}
+        {showLoadingIndicator && (!isLoaded || loading) && <DefaultLoader />}
         {/* SSR-safe: children render only when map is loaded on client */}
         {mapInstance && children}
       </div>
@@ -728,6 +733,8 @@ type MapControlsProps = {
   className?: string;
   /** Callback with user coordinates when located */
   onLocate?: (coords: { longitude: number; latitude: number }) => void;
+  onResetBearing?: () => void;
+  compassLabel?: string;
 };
 
 const positionClasses = {
@@ -750,20 +757,27 @@ function ControlButton({
   label,
   children,
   disabled = false,
+  className,
+  mapCompass = false,
 }: {
   onClick: () => void;
   label: string;
   children: React.ReactNode;
   disabled?: boolean;
+  className?: string;
+  mapCompass?: boolean;
 }) {
   return (
     <button
       onClick={onClick}
       aria-label={label}
+      title={label}
       type="button"
+      data-map-compass={mapCompass ? "" : undefined}
       className={cn(
         "hover:bg-accent dark:hover:bg-accent/40 flex size-8 items-center justify-center transition-colors",
         disabled && "pointer-events-none cursor-not-allowed opacity-50",
+        className,
       )}
       disabled={disabled}
     >
@@ -780,6 +794,8 @@ function MapControls({
   showFullscreen = false,
   className,
   onLocate,
+  onResetBearing,
+  compassLabel = "Reset bearing to north",
 }: MapControlsProps) {
   const { map } = useMap();
   const [waitingForLocation, setWaitingForLocation] = useState(false);
@@ -793,7 +809,11 @@ function MapControls({
   }, [map]);
 
   const handleResetBearing = useCallback(() => {
-    map?.resetNorthPitch({ duration: 300 });
+    if (!map) return;
+    map.stop();
+    map.resetNorth({
+      duration: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 450,
+    });
   }, [map]);
 
   const handleLocate = useCallback(() => {
@@ -881,7 +901,7 @@ function MapControls({
       )}
       {showCompass && (
         <ControlGroup>
-          <CompassButton onClick={handleResetBearing} />
+          <CompassButton onClick={onResetBearing ?? handleResetBearing} label={compassLabel} />
         </ControlGroup>
       )}
       {showLocate && (
@@ -910,7 +930,7 @@ function MapControls({
   );
 }
 
-function CompassButton({ onClick }: { onClick: () => void }) {
+function CompassButton({ onClick, label }: { onClick: () => void; label: string }) {
   const { map } = useMap();
   const compassRef = useRef<SVGSVGElement>(null);
 
@@ -921,27 +941,24 @@ function CompassButton({ onClick }: { onClick: () => void }) {
 
     const updateRotation = () => {
       const bearing = map.getBearing();
-      const pitch = map.getPitch();
-      compass.style.transform = `rotateX(${pitch}deg) rotateZ(${-bearing}deg)`;
+      compass.style.transform = `rotate(${-bearing}deg)`;
     };
 
     map.on("rotate", updateRotation);
-    map.on("pitch", updateRotation);
     updateRotation();
 
     return () => {
       map.off("rotate", updateRotation);
-      map.off("pitch", updateRotation);
     };
   }, [map]);
 
   return (
-    <ControlButton onClick={onClick} label="Reset bearing to north">
+    <ControlButton onClick={onClick} label={label} className="size-10" mapCompass>
       <svg
         ref={compassRef}
         viewBox="0 0 24 24"
-        className="size-5 transition-transform duration-200"
-        style={{ transformStyle: "preserve-3d" }}
+        aria-hidden="true"
+        className="size-5 origin-center"
       >
         <path d="M12 2L16 12H12V2Z" className="fill-red-500" />
         <path d="M12 2L8 12H12V2Z" className="fill-red-300" />
@@ -1096,7 +1113,7 @@ function MapRoute({
   onMouseLeave,
   interactive = true,
 }: MapRouteProps) {
-  const { map, isLoaded } = useMap();
+  const { map, isStyleReady: isLoaded } = useMap();
   const autoId = useId();
   const id = propId ?? autoId;
   const sourceId = `route-source-${id}`;

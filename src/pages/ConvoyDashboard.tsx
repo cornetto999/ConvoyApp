@@ -3,7 +3,7 @@ import { useParams, useNavigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -12,11 +12,12 @@ import {
   DialogTitle, DialogTrigger
 } from "@/components/ui/dialog";
 import { DestinationRoutePreview } from "@/components/DestinationRoutePreview";
+import { ConvoyDestinationForm } from "@/components/ConvoyDestinationForm";
 import { toast } from "sonner";
 import {
   Navigation, Copy, MapPin, Users, ArrowLeft, Crown,
   Eye, Shield, UserMinus, Play, Square, AlertTriangle,
-  Radio, Bell, RefreshCw
+  Radio, Bell, RefreshCw, Route
 } from "lucide-react";
 import type { Convoy, ConvoyMember, Profile } from "@/types/convoy";
 import { useConvoyPlaceSearch } from "@/hooks/use-convoy-place-search";
@@ -40,6 +41,7 @@ export default function ConvoyDashboard() {
   const [destinationInput, setDestinationInput] = useState("");
   const [selectedCoords, setSelectedCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [settingDest, setSettingDest] = useState(false);
+  const [destinationDialogOpen, setDestinationDialogOpen] = useState(false);
   const [regroupOpen, setRegroupOpen] = useState(false);
   const [regroupMessage, setRegroupMessage] = useState("");
   const quickDestinationSuggestions = useMemo(() => getQuickDestinationSuggestions(6), []);
@@ -137,10 +139,14 @@ export default function ConvoyDashboard() {
     }
   };
 
-  const copyCode = () => {
+  const copyCode = async () => {
     if (convoy?.code) {
-      navigator.clipboard.writeText(convoy.code);
-      toast.success("Code copied!");
+      try {
+        await navigator.clipboard.writeText(convoy.code);
+        toast.success("Code copied!");
+      } catch {
+        toast.error("Couldn't copy the code. Select it to copy manually.");
+      }
     }
   };
 
@@ -198,6 +204,7 @@ export default function ConvoyDashboard() {
       setConvoy(data);
       setSelectedCoords(null);
       setDestinationInput("");
+      setDestinationDialogOpen(false);
       const { error: eventError } = await supabase.from("trip_events").insert({
         convoy_id: id!,
         event_type: "convoy.destination_set",
@@ -257,7 +264,6 @@ export default function ConvoyDashboard() {
   };
 
   const isLeader = myRole === "leader" || convoy?.leader_id === user?.id;
-  const shouldShowQuickPicks = isLeader && !destinationInput.trim();
 
   const roleIcon = (role: string) => {
     switch (role) {
@@ -294,353 +300,224 @@ export default function ConvoyDashboard() {
     );
   }
 
+  const destinationForm = (
+    <ConvoyDestinationForm
+      value={destinationInput}
+      onChange={(value) => { setDestinationInput(value); setSelectedCoords(null); }}
+      onSelect={handleSelectSuggestion}
+      onSubmit={handleSetDestination}
+      suggestions={destinationSuggestions}
+      quickPicks={quickDestinationSuggestions}
+      searching={searchingDest}
+      searchFailed={searchFailed}
+      submitting={settingDest}
+      submitLabel={convoy.destination_address ? "Save destination" : "Set destination"}
+    />
+  );
+
   return (
     <div className="min-h-screen bg-background">
-      {/* Header */}
-      <header className="border-b border-border/50 bg-card/50 backdrop-blur-sm sticky top-0 z-10">
-        <div className="max-w-4xl mx-auto px-4 h-16 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <Button variant="ghost" size="icon" onClick={() => navigate("/")}>
-              <ArrowLeft className="w-5 h-5" />
+      <header className="sticky top-0 z-20 border-b bg-card/95 backdrop-blur-sm">
+        <div className="mx-auto flex min-h-16 max-w-6xl items-center justify-between gap-3 px-4 py-2 sm:px-6">
+          <div className="flex min-w-0 items-center gap-3">
+            <Button variant="outline" size="icon" aria-label="Back to convoys" onClick={() => navigate("/")}>
+              <ArrowLeft className="size-4" />
             </Button>
-            <div>
-              <h1 className="font-bold text-lg leading-tight">{convoy.name}</h1>
-              <Badge variant={convoy.status === "active" ? "default" : "secondary"} className="text-xs">
-                {convoy.status}
-              </Badge>
+            <div className="min-w-0">
+              <p className="hidden text-xs font-medium text-muted-foreground sm:block">Convoy overview</p>
+              <h1 className="truncate text-xl font-semibold leading-tight tracking-tight">{convoy.name}</h1>
             </div>
+            <Badge variant="outline" className="shrink-0 gap-1.5 capitalize">
+              <span className={`size-2 rounded-full ${convoy.status === "active" ? "bg-primary" : "bg-muted-foreground"}`} aria-hidden="true" />
+              {convoy.status}
+            </Badge>
           </div>
-          <div className="flex items-center gap-2">
-            <Button variant="ghost" size="icon" onClick={() => navigate(`/convoy/${id}/alerts`)}>
-              <Bell className="w-4 h-4" />
+          <div className="flex shrink-0 items-center gap-2">
+            <Button variant="ghost" size="icon" aria-label="View convoy alerts" title="View alerts" onClick={() => navigate(`/convoy/${id}/alerts`)}>
+              <Bell className="size-4" />
             </Button>
-            <Button variant="outline" size="sm" onClick={copyCode} className="gap-2 font-mono">
-              <Copy className="w-3 h-3" />
+            <Button variant="outline" size="sm" onClick={copyCode} className="gap-2 font-mono"
+              aria-label={`Copy convoy code ${convoy.code}`} title="Copy convoy code">
+              <Copy className="size-3.5" />
               {convoy.code}
             </Button>
           </div>
         </div>
       </header>
 
-      <main className="max-w-4xl mx-auto px-4 py-6 space-y-6">
-        {/* Destination */}
-        <Card>
-          <CardHeader className="pb-3">
-            <CardTitle className="text-base flex items-center gap-2">
-              <MapPin className="w-4 h-4 text-primary" />
-              Destination
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            {convoy.destination_address ? (
-              <div className="space-y-3">
-                <p className="font-medium">{convoy.destination_address}</p>
-                <div className="flex flex-col gap-3">
-                  {hasDestinationCoordinates ? (
-                    <DestinationRoutePreview
-                      key={`${destinationLng},${destinationLat}`}
-                      lat={destinationLat}
-                      lng={destinationLng}
-                      address={convoy.destination_address}
-                      plannerPath={`/convoy/${id}/map`}
-                    />
-                  ) : (
-                    <p className="rounded-lg border p-4 text-sm text-muted-foreground">
-                      Choose a destination to set its exact location and see driving directions.
-                    </p>
-                  )}
-                  {isLeader && (
-                    <Dialog>
-                      <DialogTrigger asChild>
-                        <Button size="sm" variant="outline" className="gap-2 self-start">
-                          <RefreshCw className="w-4 h-4" />
-                          Change
-                        </Button>
-                      </DialogTrigger>
-                      <DialogContent className="max-h-[90dvh] overflow-y-auto">
-                        <DialogHeader>
-                          <DialogTitle>Update Destination</DialogTitle>
-                          <DialogDescription>Choose a search result or enter latitude, longitude.</DialogDescription>
-                        </DialogHeader>
-                        <form onSubmit={handleSetDestination} className="space-y-4">
-                          <div className="space-y-2">
-                            <Label htmlFor="dashboard-destination">Destination Address</Label>
-                            <div className="relative">
-                              <Input
-                                id="dashboard-destination"
-                                placeholder="Place, barangay, city, or coordinates"
-                                value={destinationInput}
-                                onChange={(e) => {
-                                  setDestinationInput(e.target.value);
-                                  setSelectedCoords(null);
-                                }}
-                                required
-                                disabled={settingDest}
-                              />
-                              {destinationSuggestions.length > 0 && (
-                                <div className="mt-2 max-h-56 w-full overflow-auto rounded-md border bg-popover">
-                                  {destinationSuggestions.map((s, idx) => (
-                                    <button
-                                      key={`${s.display_name}-${idx}`}
-                                      type="button"
-                                      className="flex w-full items-start justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-muted"
-                                      onClick={() => void handleSelectSuggestion(s)}
-                                    >
-                                      <span className="min-w-0 flex-1">{s.display_name}</span>
-                                      {s.category && (
-                                        <Badge variant="outline" className="shrink-0 text-[10px]">
-                                          {s.category}
-                                        </Badge>
-                                      )}
-                                    </button>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                            {searchingDest && (
-                              <p className="text-[11px] text-muted-foreground">Searching…</p>
-                            )}
-                            {searchFailed && <p className="text-xs text-muted-foreground">Search unavailable. Enter latitude, longitude or use the convoy map.</p>}
-                            {!destinationSuggestions.length && shouldShowQuickPicks && (
-                              <div className="rounded-lg border bg-muted/30 p-3">
-                                <p className="text-xs font-medium text-muted-foreground">
-                                  Quick picks: Mindanao tourist spots
-                                </p>
-                                <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                                  {quickDestinationSuggestions.map((suggestion) => (
-                                    <button
-                                      key={suggestion.display_name}
-                                      type="button"
-                                      className="rounded-lg border bg-background px-3 py-2 text-left transition-colors hover:bg-muted"
-                                      onClick={() => void handleSelectSuggestion(suggestion)}
-                                    >
-                                      <div className="flex items-center justify-between gap-2">
-                                        <span className="line-clamp-2 text-sm font-medium">
-                                          {suggestion.display_name}
-                                        </span>
-                                        {suggestion.category && (
-                                          <Badge variant="outline" className="shrink-0 text-[10px]">
-                                            {suggestion.category}
-                                          </Badge>
-                                        )}
-                                      </div>
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                          <Button type="submit" className="w-full" disabled={settingDest}>
-                            {settingDest ? "Updating..." : "Update Destination"}
-                          </Button>
-                        </form>
-                      </DialogContent>
-                    </Dialog>
-                  )}
+      <main className="mx-auto grid max-w-6xl gap-5 px-4 py-5 sm:px-6 sm:py-7 md:grid-cols-[minmax(0,1fr)_15rem] md:items-start lg:grid-cols-[minmax(0,1fr)_19rem]">
+        <Card className="overflow-hidden rounded-2xl shadow-sm" role="region" aria-labelledby="destination-heading">
+          <CardHeader className="space-y-0 p-4 sm:p-6">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex min-w-0 items-start gap-3">
+                <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                  <MapPin className="size-5" aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <h2 id="destination-heading" className="text-sm font-medium text-muted-foreground">Destination</h2>
+                  <p className="mt-1 break-words text-xl font-semibold leading-tight tracking-tight sm:text-2xl">
+                    {convoy.destination_address || "No destination yet"}
+                  </p>
                 </div>
               </div>
-            ) : (
-              <div className="text-center py-4">
-                <p className="text-muted-foreground mb-3">
-                  {isLeader ? "Set a destination to get started" : "Waiting for leader to set destination"}
-                </p>
-                {isLeader && (
-                  <div className="space-y-2 max-w-md mx-auto">
-                    <form onSubmit={handleSetDestination} className="flex gap-2">
-                      <div className="flex-1 relative">
-                        <Input
-                          aria-label="Destination address"
-                          placeholder="Place, barangay, city, or coordinates"
-                          value={destinationInput}
-                          onChange={(e) => {
-                            setDestinationInput(e.target.value);
-                            setSelectedCoords(null);
-                          }}
-                          required
-                          disabled={settingDest}
-                        />
-                        {destinationSuggestions.length > 0 && (
-                          <div className="mt-2 max-h-56 w-full overflow-auto rounded-md border bg-popover">
-                            {destinationSuggestions.map((s, idx) => (
-                              <button
-                                key={`${s.display_name}-${idx}`}
-                                type="button"
-                                className="flex w-full items-start justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-muted"
-                                onClick={() => void handleSelectSuggestion(s)}
-                              >
-                                <span className="min-w-0 flex-1">{s.display_name}</span>
-                                {s.category && (
-                                  <Badge variant="outline" className="shrink-0 text-[10px]">
-                                    {s.category}
-                                  </Badge>
-                                )}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                        {searchingDest && (
-                          <p className="text-[11px] text-muted-foreground mt-1">Searching…</p>
-                        )}
-                      </div>
-                      <Button type="submit" disabled={settingDest} className="gap-2 shrink-0">
-                        <MapPin className="w-4 h-4" />
-                        Set
-                      </Button>
-                    </form>
-                    {searchFailed && <p className="text-xs text-muted-foreground">Search unavailable. Enter latitude, longitude or use the convoy map.</p>}
-                    {shouldShowQuickPicks && (
-                      <div className="rounded-lg border bg-muted/30 p-3 text-left">
-                        <div className="mb-3 flex items-center justify-between gap-2">
-                          <p className="text-xs font-medium text-muted-foreground">
-                            Try a famous Mindanao destination
-                          </p>
-                          <Badge variant="secondary" className="text-[10px]">
-                            Tourist picks
-                          </Badge>
-                        </div>
-                        <div className="grid gap-2 sm:grid-cols-2">
-                          {quickDestinationSuggestions.map((suggestion) => (
-                            <button
-                              key={suggestion.display_name}
-                              type="button"
-                              className="rounded-lg border bg-background px-3 py-2 text-left transition-colors hover:bg-muted"
-                              onClick={() => void handleSelectSuggestion(suggestion)}
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="line-clamp-2 text-sm font-medium">
-                                  {suggestion.display_name}
-                                </span>
-                                {suggestion.category && (
-                                  <Badge variant="outline" className="shrink-0 text-[10px]">
-                                    {suggestion.category}
-                                  </Badge>
-                                )}
-                              </div>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
+              {isLeader && convoy.destination_address && (
+                <Dialog open={destinationDialogOpen} onOpenChange={(open) => {
+                  setDestinationDialogOpen(open);
+                  if (!open) { setDestinationInput(""); setSelectedCoords(null); }
+                }}>
+                  <DialogTrigger asChild>
+                    <Button size="sm" variant="outline" className="shrink-0 gap-1.5">
+                      <RefreshCw className="size-3.5" /> <span className="hidden lg:inline">Change</span>
+                      <span className="sr-only lg:hidden">Change destination</span>
+                    </Button>
+                  </DialogTrigger>
+                  <DialogContent className="max-h-[90dvh] overflow-y-auto">
+                    <DialogHeader>
+                      <DialogTitle>Update destination</DialogTitle>
+                      <DialogDescription>Choose a search result or enter latitude, longitude.</DialogDescription>
+                    </DialogHeader>
+                    {destinationForm}
+                  </DialogContent>
+                </Dialog>
+              )}
+            </div>
+          </CardHeader>
+          <CardContent className="px-4 pb-4 sm:px-6 sm:pb-6">
+            {convoy.destination_address ? (
+              hasDestinationCoordinates ? (
+                <DestinationRoutePreview
+                  key={`${destinationLng},${destinationLat}`}
+                  lat={destinationLat} lng={destinationLng}
+                  address={convoy.destination_address}
+                  plannerPath={`/convoy/${id}/map`}
+                />
+              ) : (
+                <div className="space-y-3 rounded-xl border bg-muted/30 p-4">
+                  <p className="text-sm text-muted-foreground">Set exact coordinates to show this destination on the map.</p>
+                  <Button variant="outline" size="sm" onClick={() => navigate(`/convoy/${id}/map`)}>
+                    <Navigation className="size-4" /> Open convoy map
+                  </Button>
+                </div>
+              )
+            ) : isLeader ? (
+              <div className="space-y-3 rounded-xl border bg-muted/30 p-4">
+                <p className="text-sm text-muted-foreground">Choose where the convoy is heading.</p>
+                {destinationForm}
               </div>
+            ) : (
+              <p className="rounded-xl border bg-muted/30 p-4 text-sm text-muted-foreground">
+                Waiting for the leader to set a destination.
+              </p>
             )}
           </CardContent>
         </Card>
 
-        {/* Members */}
-        <Card>
-          <CardHeader className="pb-3">
-            <CardTitle className="text-base flex items-center gap-2">
-              <Users className="w-4 h-4 text-primary" />
-              Members ({members.length})
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-2">
-            {members.map((member) => (
-              <div
-                key={member.id}
-                className="flex items-center justify-between p-3 rounded-lg bg-muted/50 hover:bg-muted transition-colors"
-              >
-                <div className="flex items-center gap-3">
-                  {roleIcon(member.role)}
-                  <div>
-                    <p className="font-medium text-sm">
-                      {member.profiles?.display_name || "Unknown"}
-                      {member.user_id === user?.id && (
-                        <span className="text-muted-foreground ml-1">(you)</span>
-                      )}
-                    </p>
-                    <p className="text-xs text-muted-foreground capitalize">{member.role}</p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className={`text-xs px-2 py-1 rounded-full ${statusColor(member.status)}`}>
-                    {member.status.replace("_", " ")}
-                  </span>
-                  {isLeader && member.user_id !== user?.id && (
-                    <div className="flex gap-1">
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-7 w-7 text-destructive hover:text-destructive"
-                        onClick={() => handleRemoveMember(member.id, member.user_id)}
-                        title="Remove member"
-                      >
-                        <UserMinus className="w-3 h-3" />
-                      </Button>
-                    </div>
-                  )}
-                </div>
+        <aside className="space-y-5" aria-label="Convoy details">
+          <Card className="rounded-2xl shadow-sm">
+            <CardHeader className="space-y-0 p-4 sm:p-5">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="flex items-center gap-2 text-base font-semibold">
+                  <Users className="size-5 text-primary" aria-hidden="true" /> Members
+                </h2>
+                <Badge variant="secondary" className="tabular-nums">{members.length}</Badge>
               </div>
-            ))}
-          </CardContent>
-        </Card>
+            </CardHeader>
+            <CardContent className="px-4 pb-4 sm:px-5 sm:pb-5">
+              {members.length ? (
+                <ul className="divide-y">
+                  {members.map((member) => {
+                    const name = member.profiles?.display_name || "Member";
+                    const initials = name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
+                    return (
+                      <li key={member.id} className="flex items-start gap-3 py-3 first:pt-0 last:pb-0">
+                        <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold" aria-hidden="true">{initials}</span>
+                        <div className="min-w-0 flex-1">
+                          <p className="break-words text-sm font-semibold">
+                            {name} {member.user_id === user?.id && <span className="font-normal text-muted-foreground">(you)</span>}
+                          </p>
+                          <p className="mt-0.5 flex items-center gap-1 text-xs capitalize text-muted-foreground">
+                            {roleIcon(member.role)} {member.role}
+                          </p>
+                          <span className={`mt-2 inline-flex rounded-full px-2 py-0.5 text-xs capitalize ${statusColor(member.status)}`}>
+                            {member.status.replace("_", " ")}
+                          </span>
+                        </div>
+                        {isLeader && member.user_id !== user?.id && (
+                          <Button variant="ghost" size="icon" className="size-8 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                            aria-label={`Remove ${name}`} title="Remove member"
+                            onClick={() => handleRemoveMember(member.id, member.user_id)}>
+                            <UserMinus className="size-4" />
+                          </Button>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : <p className="text-sm text-muted-foreground">No members to display yet.</p>}
+            </CardContent>
+          </Card>
 
-        {/* Actions */}
-        <div className="flex flex-wrap gap-3">
-          {isLeader && convoy.status === "forming" && (
-            <Button onClick={handleStartConvoy} className="gap-2">
-              <Play className="w-4 h-4" />
-              Start Convoy
-            </Button>
-          )}
-          {isLeader && convoy.status === "active" && (
-            <>
-              <Dialog open={regroupOpen} onOpenChange={setRegroupOpen}>
-                <DialogTrigger asChild>
-                  <Button variant="destructive" className="gap-2">
-                    <Radio className="w-4 h-4" />
-                    Call Regroup
-                  </Button>
-                </DialogTrigger>
-                <DialogContent>
-                  <DialogHeader>
-                    <DialogTitle className="flex items-center gap-2">
-                      <AlertTriangle className="w-5 h-5 text-destructive" />
-                      Call Regroup
-                    </DialogTitle>
-                    <DialogDescription>
-                      Send a regroup alert to all convoy members. They'll be notified to pull over safely.
-                    </DialogDescription>
-                  </DialogHeader>
-                  <div className="space-y-4">
-                    <div className="space-y-2">
-                      <Label>Message (optional)</Label>
-                      <Input
-                        placeholder="Pull over at the next rest stop"
-                        value={regroupMessage}
-                        onChange={(e) => setRegroupMessage(e.target.value)}
-                      />
-                    </div>
-                    <Button onClick={handleCallRegroup} variant="destructive" className="w-full gap-2">
-                      <Radio className="w-4 h-4" />
-                      Send Regroup Alert
-                    </Button>
-                  </div>
-                </DialogContent>
-              </Dialog>
-              <Button variant="secondary" onClick={handleEndConvoy} className="gap-2">
-                <Square className="w-4 h-4" />
-                End Trip
+          <Card className="rounded-2xl shadow-sm">
+            <CardHeader className="space-y-0 p-4 sm:p-5">
+              <h2 className="flex items-center gap-2 text-base font-semibold">
+                <Route className="size-5 text-primary" aria-hidden="true" /> Trip controls
+              </h2>
+            </CardHeader>
+            <CardContent className="space-y-2 px-4 pb-4 sm:px-5 sm:pb-5">
+              {(!convoy.destination_address || !hasDestinationCoordinates) && (
+                <Button variant="outline" className="w-full justify-start" onClick={() => navigate(`/convoy/${id}/map`)}>
+                  <Navigation className="size-4" /> Open convoy map
+                </Button>
+              )}
+              <Button variant="outline" className="w-full justify-start" onClick={() => navigate(`/convoy/${id}/alerts`)}>
+                <Bell className="size-4" /> Alerts
               </Button>
-            </>
-          )}
-          <Button variant="outline" onClick={() => navigate(`/convoy/${id}/map`)} className="gap-2">
-            <Navigation className="w-4 h-4" />
-            Full Map
-          </Button>
-          <Button variant="outline" onClick={() => navigate(`/convoy/${id}/alerts`)} className="gap-2">
-            <Bell className="w-4 h-4" />
-            Alerts
-          </Button>
-          {!isLeader && (
-            <Button variant="destructive" size="sm" onClick={handleLeaveConvoy} className="gap-2">
-              <UserMinus className="w-4 h-4" />
-              Leave
-            </Button>
-          )}
-        </div>
+              {isLeader && convoy.status === "forming" && (
+                <Button onClick={handleStartConvoy} className="w-full justify-start">
+                  <Play className="size-4" /> Start convoy
+                </Button>
+              )}
+              {isLeader && convoy.status === "active" && (
+                <>
+                  <Dialog open={regroupOpen} onOpenChange={setRegroupOpen}>
+                    <DialogTrigger asChild>
+                      <Button variant="outline" className="w-full justify-start text-destructive hover:bg-destructive/10 hover:text-destructive">
+                        <Radio className="size-4" /> Call regroup
+                      </Button>
+                    </DialogTrigger>
+                    <DialogContent>
+                      <DialogHeader>
+                        <DialogTitle className="flex items-center gap-2">
+                          <AlertTriangle className="size-5 text-destructive" /> Call regroup
+                        </DialogTitle>
+                        <DialogDescription>Notify convoy members to pull over safely.</DialogDescription>
+                      </DialogHeader>
+                      <div className="space-y-4">
+                        <div className="space-y-2">
+                          <Label htmlFor="regroup-message">Message (optional)</Label>
+                          <Input id="regroup-message" placeholder="Pull over at the next rest stop"
+                            value={regroupMessage} onChange={(event) => setRegroupMessage(event.target.value)} />
+                        </div>
+                        <Button onClick={handleCallRegroup} variant="destructive" className="w-full">
+                          <Radio className="size-4" /> Send regroup alert
+                        </Button>
+                      </div>
+                    </DialogContent>
+                  </Dialog>
+                  <Button variant="secondary" className="w-full justify-start" onClick={handleEndConvoy}>
+                    <Square className="size-4" /> End trip
+                  </Button>
+                </>
+              )}
+              {!isLeader && (
+                <Button variant="ghost" className="w-full justify-start text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  onClick={handleLeaveConvoy}>
+                  <UserMinus className="size-4" /> Leave convoy
+                </Button>
+              )}
+            </CardContent>
+          </Card>
+        </aside>
       </main>
     </div>
   );

@@ -3,6 +3,7 @@ import { type Session, type User } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
 import type { Profile } from "@/types/convoy";
 import { normalizeEmailAddress } from "@/lib/email";
+import { forgetOfflineOwner, rememberOfflineOwner } from "@/lib/offline-trips";
 
 interface AuthContextType {
   session: Session | null;
@@ -50,6 +51,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!mounted) return;
 
       setSession(nextSession);
+      if (nextSession?.user) rememberOfflineOwner(nextSession.user.id);
       setUser(nextSession?.user ?? null);
       setLoading(false);
 
@@ -115,6 +117,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const signOut = async () => {
     const { error } = await supabase.auth.signOut();
     if (error) throw error;
+    await forgetOfflineOwner();
   };
 
   return (
