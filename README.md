@@ -40,6 +40,19 @@ default: dark from 6 PM until 6 AM using the device's local clock. Open pages
 switch at the time boundary and recheck on focus/wake. Manual choices persist
 on the device and sync between tabs; select Auto to restore the schedule.
 
+## Location on phones
+
+Open the deployed Convoy address over HTTPS in Safari or Chrome. On the convoy
+map, tap **Enable location** and choose **Allow** when the browser asks. Turn on
+the phone's Location Services and allow location for the site if access was
+previously blocked. The map's **Location help** panel explains how to retry.
+
+An HTTP address on a local network cannot request location on a phone. The
+`localhost` exception applies to the device running the server, so opening a
+computer's LAN address on the phone still needs a trusted HTTPS address. An
+embedded browser may also block location. Open the page directly in Safari or
+Chrome in that case.
+
 ## Offline routes
 
 While connected, calculate a driving route in a convoy map. The selected route

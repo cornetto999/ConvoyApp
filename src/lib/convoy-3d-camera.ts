@@ -1,6 +1,7 @@
 export type Camera3D = { pitch: number; bearing: number };
 
 export const defaultCamera3D: Camera3D = { pitch: 55, bearing: -24 };
+export const BUILDING_ZOOM = 16.8;
 const cameraKey = "convoy.3d.camera.v1";
 
 function validCamera(value: unknown): Camera3D | null {

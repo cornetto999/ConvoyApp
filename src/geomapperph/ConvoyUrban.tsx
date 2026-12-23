@@ -9,6 +9,7 @@ import { initialLayers, type Layers } from "./style";
 import { featureAnchor, tileDetails, tileLayers, volumeBase, volumeColor, volumeHeight } from "./tile-buildings";
 import { perspective, transitionMs, useOrbit, useTerrain } from "./use-urban-layers";
 import { readLayerPreferences, saveLayerPreferences } from "./convoy-layer-preferences";
+import { BUILDING_ZOOM } from "@/lib/convoy-3d-camera";
 
 type Picked = {
   center: Position;
@@ -21,6 +22,7 @@ type Props = {
   enabled: boolean;
   suspended?: boolean;
   onExplore?: () => void;
+  onZoomToBuildings?: () => void;
 };
 
 function describeFeature(feature: MapGeoJSONFeature | undefined, clicked: Position): Picked {
@@ -87,31 +89,24 @@ const extras: Record<string, keyof Layers> = {
   "urban-intersections": "intersections", "urban-landmarks": "landmarks",
 };
 
-function TileScene({ map, enabled, suspended, onExplore, settings, setSettings, fallback, setFallback, selected, setSelected }: Props & {
+function TileScene({ map, enabled, suspended, onExplore, onZoomToBuildings, settings, setSettings, fallback, setFallback, selected, setSelected }: Props & {
   map: MapRef; settings: Layers; setSettings: Dispatch<SetStateAction<Layers>>;
   fallback: number; setFallback: (n: number) => void; selected: Picked | null; setSelected: (s: Picked | null) => void;
 }) {
   const base = useMemo(() => getBase(map), [map]);
   const [show, setShow] = useState(false);
   const [orbit, setOrbit] = useState(false);
-  const [near, setNear] = useState(map.getZoom() >= 15);
   const rise = useRef(0);
   const explore = useRef(onExplore);
   explore.current = onExplore;
   const mode = enabled && !suspended;
   const volumes = enabled && settings.buildings;
-  useOrbit(map, mode && orbit, selected?.center, setOrbit);
+  const stopOrbit = useOrbit(map, mode && orbit, selected?.center, setOrbit);
   const terrain = useTerrain(map, enabled && settings.terrain);
 
   useEffect(() => {
     if (!mode) { setShow(false); setOrbit(false); }
   }, [mode]);
-
-  useEffect(() => {
-    const update = () => setNear(map.getZoom() >= 15);
-    map.on("zoomend", update);
-    return () => { map.off("zoomend", update); };
-  }, [map]);
 
   useEffect(() => {
     if (!base) return;
@@ -271,10 +266,18 @@ function TileScene({ map, enabled, suspended, onExplore, settings, setSettings, 
         {!show && orbit && <Button size="icon" variant="outline" className="size-12 rounded-2xl bg-card shadow-lg"
           title="Stop orbit" aria-label="Stop orbit" onClick={() => setOrbit(false)}><Orbit /></Button>}
       </div>
-      {!near && volumes && <Button className="absolute bottom-16 right-3 z-10 size-12 rounded-2xl bg-card/95 shadow-lg"
-        variant="outline" size="icon" title="Zoom to buildings" aria-label="Zoom to buildings"
-        onClick={() => { setOrbit(false); explore.current?.(); map.zoomTo(16.8, { duration: 1000 }); }}><Box className="size-5" /></Button>}
-      {!base && <p className="absolute bottom-20 left-1/2 z-10 -translate-x-1/2 rounded-lg bg-card p-2 text-xs">Building tiles unavailable in this style.</p>}
+      <Button className="absolute bottom-16 right-3 z-10 h-12 gap-2 rounded-2xl bg-card/95 px-3 shadow-lg"
+        variant="outline" title={onZoomToBuildings ? "Zoom to buildings near my location" : "Zoom to buildings"}
+        aria-label={onZoomToBuildings ? "Zoom to buildings near my location" : "Zoom to buildings"}
+        onClick={() => {
+          if (!settings.buildings) setSettings(current => ({ ...current, buildings: true }));
+          stopOrbit();
+          setOrbit(false);
+          setSelected(null);
+          if (onZoomToBuildings) onZoomToBuildings();
+          else { explore.current?.(); map.zoomTo(BUILDING_ZOOM, { duration: 1000 }); }
+        }}><Box className="size-5" /><span className="text-xs font-semibold">{onZoomToBuildings ? "Buildings near me" : "Zoom to buildings"}</span></Button>
+      {!base && <p className="pointer-events-none absolute bottom-32 left-1/2 z-10 w-max max-w-[85%] -translate-x-1/2 rounded-lg bg-card p-2 text-center text-xs">Building tiles unavailable in this style.</p>}
       {selected && <TilePopup selected={selected} fallback={fallback} close={() => { setOrbit(false); setSelected(null); }} />}
     </>
   );

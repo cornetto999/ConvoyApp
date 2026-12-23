@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LngLatBounds } from "maplibre-gl";
-import { Clock, ExternalLink, Loader2, LocateFixed, Map as MapIcon, MapPin, Navigation, Route } from "lucide-react";
+import { Clock, Loader2, LocateFixed, Map as MapIcon, MapPin, Navigation, Route } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import {
@@ -148,14 +148,6 @@ export function DestinationRoutePreview({
   else if (phase === "unavailable") status = "Your location is unavailable. Try again or choose a starting point.";
   else if (findingLocation) status = fix ? "Waiting for a more precise location..." : "Finding your location...";
 
-  const directionsUrl = new URL("https://www.google.com/maps/dir/");
-  directionsUrl.search = new URLSearchParams({
-    api: "1",
-    destination: `${lat},${lng}`,
-    travelmode: "driving",
-    dir_action: "navigate",
-  }).toString();
-
   return (
     <div className="space-y-4">
       <div className="relative h-[clamp(16rem,36vw,25rem)] w-full overflow-hidden rounded-xl border bg-muted">
@@ -238,11 +230,6 @@ export function DestinationRoutePreview({
               {phase === "idle" && permission !== "denied" ? "Show my route" : "Try again"}
             </Button>
           )}
-          <Button size="sm" variant="ghost" asChild className="text-muted-foreground hover:bg-muted hover:text-foreground">
-            <a href={directionsUrl.href} target="_blank" rel="noreferrer" aria-label="Open Google Maps directions in a new tab">
-              <ExternalLink className="size-4" /> Google Maps
-            </a>
-          </Button>
         </div>
       </div>
     </div>

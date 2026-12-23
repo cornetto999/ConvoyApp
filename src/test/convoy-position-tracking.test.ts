@@ -98,6 +98,48 @@ describe("convoy location recovery", () => {
     expect(geolocation.watchPosition).not.toHaveBeenCalled();
   });
 
+  it("accepts permission and a position after a slow phone prompt", async () => {
+    const { geolocation } = setupBrowser("prompt");
+    const { result } = await mountTracker();
+    act(() => result.current.retry.current());
+    const [success] = geolocation.getCurrentPosition.mock.calls[0];
+    act(() => vi.advanceTimersByTime(30_000));
+    expect(result.current.phase).toBe("unavailable");
+    act(() => success(createPosition(12)));
+    expect(result.current.permission).toBe("granted");
+    expect(result.current.phase).toBe("tracking");
+    expect(geolocation.watchPosition).toHaveBeenCalledOnce();
+  });
+
+  it("requests location when the browser cannot query permission status", async () => {
+    const { geolocation } = setupBrowser("prompt");
+    vi.stubGlobal("navigator", { geolocation, permissions: { query: () => { throw new Error("Unsupported"); } } });
+    const { result } = await mountTracker();
+    act(() => result.current.retry.current());
+    expect(geolocation.getCurrentPosition).toHaveBeenCalledOnce();
+    expect(result.current.phase).toBe("requesting");
+  });
+
+  it("explains why a phone on an HTTP network address cannot request location", async () => {
+    const { geolocation } = setupBrowser("prompt");
+    vi.stubGlobal("isSecureContext", false);
+    const { result } = await mountTracker();
+    expect(result.current.environmentError).toContain("HTTPS");
+    act(() => result.current.retry.current());
+    expect(geolocation.getCurrentPosition).not.toHaveBeenCalled();
+  });
+
+  it("recovers when the browser rejects a location request synchronously", async () => {
+    const { geolocation } = setupBrowser("prompt");
+    geolocation.getCurrentPosition.mockImplementationOnce(() => { throw new Error("Unavailable"); });
+    const { result } = await mountTracker();
+    act(() => result.current.retry.current());
+    expect(result.current.phase).toBe("unavailable");
+    act(() => result.current.retry.current());
+    expect(geolocation.getCurrentPosition).toHaveBeenCalledTimes(2);
+    expect(result.current.phase).toBe("requesting");
+  });
+
   it("stops restarting at the retry limit and accepts recovery from the last watch", async () => {
     const { geolocation } = setupBrowser("granted");
     const { result } = await mountTracker();

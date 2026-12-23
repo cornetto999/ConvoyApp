@@ -30,6 +30,7 @@ type Props = {
   rerouteStatus?: RerouteStatus;
   updatedRoute?: boolean;
   is3D: boolean;
+  locationPromptVisible?: boolean;
   onPlanRoute: () => void;
 };
 
@@ -37,7 +38,7 @@ type Match = { path: NavigationPath; position: Coordinate; progress: RouteProgre
 
 export function ConvoyTurnBanner({
   route, position, speedKph = null, offline = false, locationStale = false, rerouteStatus = "idle",
-  updatedRoute = false, is3D, onPlanRoute,
+  updatedRoute = false, is3D, locationPromptVisible = false, onPlanRoute,
 }: Props) {
   const path = useMemo(() => route?.mode === "routed" && route.maneuvers?.length
     ? buildNavigationPath(route) : null, [route]);
@@ -90,7 +91,7 @@ export function ConvoyTurnBanner({
   const sharp = route && guidance && guidance.status !== "off-route" && guidance.status !== "arrived"
     ? findSharpTurn(route, progress, speedKph) : null;
   const reduceSpeed = !locationStale && shouldReduceSpeed(sharp, slope, speedKph);
-  const placement = `absolute left-3 top-20 z-20 ${is3D ? "w-[min(20rem,calc(100%-4.75rem))]" : "w-[min(20rem,calc(100%-1.5rem))]"}`;
+  const placement = `absolute left-3 ${locationPromptVisible ? "top-32" : "top-20"} z-20 ${is3D ? "w-[min(20rem,calc(100%-4.75rem))]" : "w-[min(20rem,calc(100%-1.5rem))]"}`;
   const rerouteMessage = rerouteStatus === "recalculating" ? "Recalculating route…"
     : rerouteStatus === "offline" ? "Offline · showing last route"
     : rerouteStatus === "failed" ? "Couldn't update route · retrying" : null;

@@ -40,7 +40,7 @@ export function useConvoyPosition(enabled: boolean) {
   useEffect(() => {
     if (!enabled) return;
     if (!window.isSecureContext) {
-      setEnvironmentError("Open Convoy over HTTPS to use live location.");
+      setEnvironmentError("Location requires a secure HTTPS address on your phone. Open Convoy using its HTTPS address.");
       return;
     }
     if (!navigator.geolocation) {
@@ -146,22 +146,27 @@ export function useConvoyPosition(enabled: boolean) {
       setPhase(retries > 0 ? "retrying" : isRoutingFix(currentFix) ? "tracking" : "locating");
       const activeRevision = revision;
       silenceTimer = setTimeout(() => scheduleRetry(GEOLOCATION_TIMEOUT), WATCH_SILENCE_MS);
-      watchId = geolocation.watchPosition(
-        (position) => {
-          if (activeRevision !== revision) return;
-          acceptPosition(position);
-        },
-        (failure) => {
-          if (activeRevision !== revision) return;
-          clearTimeout(silenceTimer);
-          if (failure.code === GEOLOCATION_PERMISSION_DENIED) {
-            handleDenial();
-            return;
-          }
-          scheduleRetry(failure.code || GEOLOCATION_POSITION_UNAVAILABLE);
-        },
-        WATCH_POSITION_OPTIONS,
-      );
+      try {
+        watchId = geolocation.watchPosition(
+          (position) => {
+            if (activeRevision !== revision) return;
+            acceptPosition(position);
+          },
+          (failure) => {
+            if (activeRevision !== revision) return;
+            clearTimeout(silenceTimer);
+            if (failure.code === GEOLOCATION_PERMISSION_DENIED) {
+              handleDenial();
+              return;
+            }
+            scheduleRetry(failure.code || GEOLOCATION_POSITION_UNAVAILABLE);
+          },
+          WATCH_POSITION_OPTIONS,
+        );
+      } catch {
+        clearTimeout(silenceTimer);
+        scheduleRetry(GEOLOCATION_POSITION_UNAVAILABLE);
+      }
     }
 
     function requestDeviceLocation() {
@@ -192,18 +197,30 @@ export function useConvoyPosition(enabled: boolean) {
         }
       }
 
-      // Permission dialogs and embedded browsers can leave a request pending
-      // without starting the browser's own position timeout.
-      requestTimer = setTimeout(() => handleFailure(GEOLOCATION_TIMEOUT), DEVICE_REQUEST_LIMIT_MS);
-      geolocation.getCurrentPosition((position) => {
+      // A browser may leave its permission dialog open longer than this timer.
+      // Show recovery controls while still accepting a later browser response.
+      requestTimer = setTimeout(() => {
         if (activeRevision !== revision) return;
-        permissionState = "granted";
-        setPermission("granted");
-        acceptPosition(position);
-        startWatch();
-      }, (failure) => {
-        handleFailure(failure.code || GEOLOCATION_POSITION_UNAVAILABLE, true);
-      }, DEVICE_LOCATION_OPTIONS);
+        requestActive = false;
+        setError(GEOLOCATION_TIMEOUT);
+        setPhase("unavailable");
+      }, DEVICE_REQUEST_LIMIT_MS);
+      try {
+        geolocation.getCurrentPosition((position) => {
+          if (activeRevision !== revision) return;
+          permissionState = "granted";
+          setPermission("granted");
+          acceptPosition(position);
+          startWatch();
+        }, (failure) => {
+          handleFailure(failure.code || GEOLOCATION_POSITION_UNAVAILABLE, true);
+        }, DEVICE_LOCATION_OPTIONS);
+      } catch {
+        if (activeRevision !== revision) return;
+        stopAcquisition();
+        setError(GEOLOCATION_POSITION_UNAVAILABLE);
+        setPhase("unavailable");
+      }
     }
 
     function handleVisibility() {
@@ -242,20 +259,24 @@ export function useConvoyPosition(enabled: boolean) {
 
     retryRef.current = requestDeviceLocation;
     document.addEventListener("visibilitychange", handleVisibility);
-    void navigator.permissions?.query?.({ name: "geolocation" }).then((status) => {
-      if (disposed) return;
-      permissionStatus = status;
-      status.addEventListener("change", updatePermission);
-      updatePermission();
-    }).catch(() => {
-      // Browsers without a permission status can still request it from the button.
-    });
+    try {
+      void navigator.permissions?.query?.({ name: "geolocation" }).then((status) => {
+        if (disposed) return;
+        permissionStatus = status;
+        status.addEventListener?.("change", updatePermission);
+        updatePermission();
+      }).catch(() => {
+        // Browsers without a permission status can still request it from the button.
+      });
+    } catch {
+      // Some mobile browsers do not support querying geolocation permission.
+    }
 
     return () => {
       disposed = true;
       stopAcquisition();
       clearTimeout(expiryTimer);
-      permissionStatus?.removeEventListener("change", updatePermission);
+      permissionStatus?.removeEventListener?.("change", updatePermission);
       document.removeEventListener("visibilitychange", handleVisibility);
       retryRef.current = () => {};
     };

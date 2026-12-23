@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { FeatureCollection, MultiPolygon } from "geojson";
 import type { GeoJSONSource, Map as MapLibreMap, MapMouseEvent } from "maplibre-gl";
@@ -259,6 +259,7 @@ export function useTerrain(map: MapLibreMap, active: boolean) {
 }
 
 export function useOrbit(map: MapLibreMap, orbit: boolean, anchor: Position | undefined, setOrbit: (on: boolean) => void) {
+  const stopRef = useRef<() => void>(() => {});
   useEffect(() => {
     if (!orbit) return;
     const center = anchor ?? map.getCenter();
@@ -281,6 +282,7 @@ export function useOrbit(map: MapLibreMap, orbit: boolean, anchor: Position | un
       moving = false;
       setOrbit(false);
     };
+    stopRef.current = stop;
     const canvas = map.getCanvas();
     const container = map.getContainer();
     const stopOnCompass = (event: Event) => {
@@ -297,6 +299,7 @@ export function useOrbit(map: MapLibreMap, orbit: boolean, anchor: Position | un
     map.once("moveend", next);
     map.easeTo({ center, duration: 450 });
     return () => {
+      stopRef.current = () => {};
       map.off("moveend", next);
       if (moving && map.style) map.stop();
       cancelAnimationFrame(frame);
@@ -308,4 +311,5 @@ export function useOrbit(map: MapLibreMap, orbit: boolean, anchor: Position | un
       container.removeEventListener("click", stopOnCompass, true);
     };
   }, [map, orbit, anchor, setOrbit]);
+  return useCallback(() => stopRef.current(), []);
 }

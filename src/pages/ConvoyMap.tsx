@@ -44,7 +44,7 @@ import {
 } from "@/lib/convoy-position";
 import { getQuickDestinationSuggestions, type DestinationSuggestion } from "@/lib/destination-suggestions";
 import { getGeolocationErrorMessage } from "@/lib/geolocation";
-import { readCamera3D, saveCamera3D } from "@/lib/convoy-3d-camera";
+import { BUILDING_ZOOM, readCamera3D, saveCamera3D } from "@/lib/convoy-3d-camera";
 import {
   fetchDrivingRoutes,
   formatDistance,
@@ -366,6 +366,7 @@ export default function ConvoyMap() {
     if (!locationPanelOpen && plannerMinimized) return;
     const closePanel = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || pinTarget) return;
+      recenterZoom.current = undefined;
       setRecenterRequested(false);
       setLocationPanelOpen(false);
       setPlannerMinimized(true);
@@ -386,6 +387,7 @@ export default function ConvoyMap() {
   const [cameraMode, setCameraMode] = useState<"overview" | "free" | "follow">("overview");
   const [recenterRequested, setRecenterRequested] = useState(false);
   const recenterNorth = useRef(false);
+  const recenterZoom = useRef<number | undefined>(undefined);
   const [locationOffscreen, setLocationOffscreen] = useState(false);
   const [mapViewMode, setMapViewMode] = useState<"members" | "speed">("members");
   const [dismissedGapAlertUserId, setDismissedGapAlertUserId] = useState<string | null>(null);
@@ -574,6 +576,7 @@ export default function ConvoyMap() {
     : needsPermission ? "Enable location to use your current position."
     : manualOrigin ? "Your route from the selected starting point is still available."
     : null;
+  const showLocationPrompt = !liveFix && !locationPanelOpen && plannerMinimized && !pinTarget && !showMembers;
 
   const speedClusterData = useMemo(() => {
     const features = locations
@@ -890,6 +893,7 @@ export default function ConvoyMap() {
 
     const pauseCamera = ({ originalEvent }: { originalEvent?: Event }) => {
       if (originalEvent) {
+        recenterZoom.current = undefined;
         setRecenterRequested(false);
         setCameraMode("free");
       }
@@ -919,21 +923,22 @@ export default function ConvoyMap() {
     return () => { mapInstance.off("moveend", remember); };
   }, [mapInstance, rememberCamera3D]);
 
-  const centerOnFix = useCallback((fix: Coordinate, north = false) => {
+  const centerOnFix = useCallback((fix: Coordinate, north = false, zoom?: number) => {
     if (!mapInstance) return;
-    mapInstance.easeTo({ center: [fix.lng, fix.lat], zoom: Math.max(mapInstance.getZoom(), 15),
-      ...(north ? { bearing: 0 } : {}), duration: 800 });
+    mapInstance.easeTo({ center: [fix.lng, fix.lat], zoom: zoom ?? Math.max(mapInstance.getZoom(), 15),
+      ...(north ? { bearing: 0 } : {}), duration: zoom === undefined ? 800 : 1000 });
   }, [mapInstance]);
 
   useEffect(() => {
-    if (!recenterRequested) return;
+    if (!recenterRequested && recenterZoom.current === undefined) return;
     if (liveFix && mapInstance && !pinTarget) {
       hasCenteredOnUserRef.current = true;
       setRecenterRequested(false);
       setLocationPanelOpen(false);
       setCameraMode("follow");
-      centerOnFix(liveFix, recenterNorth.current);
+      centerOnFix(liveFix, recenterNorth.current, recenterZoom.current);
       recenterNorth.current = false;
+      recenterZoom.current = undefined;
     } else if (locationPermissionState === "denied" || environmentError || locationPhase === "unavailable") {
       setRecenterRequested(false);
     }
@@ -992,16 +997,18 @@ export default function ConvoyMap() {
     };
   }, [liveFix, mapInstance]);
 
-  const requestRecenter = (north: boolean) => {
+  const requestRecenter = (north: boolean, zoom?: number) => {
     setPlannerMinimized(true);
     recenterNorth.current = north;
+    recenterZoom.current = zoom;
     if (liveFix && mapInstance) {
       hasCenteredOnUserRef.current = true;
       setRecenterRequested(false);
       setLocationPanelOpen(false);
       setCameraMode("follow");
-      centerOnFix(liveFix, north);
+      centerOnFix(liveFix, north, zoom);
       recenterNorth.current = false;
+      recenterZoom.current = undefined;
       return;
     }
     if (north && mapInstance) {
@@ -1015,11 +1022,34 @@ export default function ConvoyMap() {
     }
   };
   const handleRecenter = () => requestRecenter(false);
+  const handleEnableLocation = () => {
+    if (environmentError || locationPermissionState === "denied") {
+      setPlannerMinimized(true);
+      setLocationPanelOpen(true);
+      return;
+    }
+    // Request permission directly from the tap for mobile browsers.
+    requestRecenter(false);
+  };
   const handleCompassRecenter = () => requestRecenter(true);
+  const handleZoomToBuildings = () => {
+    if (!liveFix) toast.info("Enable location to zoom to nearby buildings.");
+    requestRecenter(false, BUILDING_ZOOM);
+  };
+  const handleZoomAtMapCenter = () => {
+    const zoom = recenterZoom.current ?? BUILDING_ZOOM;
+    recenterZoom.current = undefined;
+    setRecenterRequested(false);
+    setLocationPanelOpen(false);
+    setCameraMode("free");
+    mapInstance?.easeTo({ zoom, duration: 1000 });
+  };
 
   const handleRetryLocationAccess = () => {
     if (!liveFix) {
-      retryLocation.current();
+      requestRecenter(false, recenterZoom.current);
+    } else if (recenterZoom.current !== undefined) {
+      requestRecenter(false, recenterZoom.current);
     } else if (cameraMode === "follow") {
       setCameraMode("free");
     } else {
@@ -1030,6 +1060,7 @@ export default function ConvoyMap() {
 
   const focusRoute = (origin: Coordinate | null, target: Coordinate | null, follow = false) => {
     if (!origin || !mapInstance) return;
+    recenterZoom.current = undefined;
     setRecenterRequested(false);
     setCameraMode(follow ? "follow" : "free");
     mapInstance.easeTo({
@@ -1120,6 +1151,8 @@ export default function ConvoyMap() {
   const handleSelectOrigin = useCallback((suggestion: DestinationSuggestion) => {
     const { lat, lon, display_name: name } = suggestion;
     if (lat === undefined || lon === undefined || !isValidCoordinate(lat, lon)) return;
+    recenterZoom.current = undefined;
+    setRecenterRequested(false);
     setLocalDetour(null);
     setOriginMode("manual");
     setOriginInput(name);
@@ -1137,6 +1170,8 @@ export default function ConvoyMap() {
   }, []);
 
   const handlePickPin = (target: "from" | "to" | "via") => {
+    recenterZoom.current = undefined;
+    setRecenterRequested(false);
     if (target === "from") setSwitchToLive(false);
     setPinTarget(target);
     setPlannerError(null);
@@ -1164,6 +1199,8 @@ export default function ConvoyMap() {
   }, [destination, handleSelectDestination, handleSelectOrigin, mapInstance, pinTarget]);
 
   const handleOriginInputChange = (value: string) => {
+    recenterZoom.current = undefined;
+    setRecenterRequested(false);
     setLocalDetour(null);
     setSwitchToLive(false);
     setCameraMode("free");
@@ -1307,6 +1344,7 @@ export default function ConvoyMap() {
   }, [cameraMode, destination, getRouteBoundsPoints, mapReady, pinTarget, routeOrigin, selectedRoute, showRouteOverview]);
 
   const handleSelectRoute = useCallback((route: RouteOption) => {
+    recenterZoom.current = undefined;
     if (route !== activeDetour?.route) setLocalDetour(null);
     setRecenterRequested(false);
     setCameraMode("free");
@@ -1362,6 +1400,8 @@ export default function ConvoyMap() {
   const visibleDestination = selectedDestination ?? destination;
   const handle3DView = () => {
     if (!mapInstance) return;
+    recenterZoom.current = undefined;
+    setRecenterRequested(false);
     if (!is3D) {
       originalBearing.current = mapInstance.getBearing();
       setPlannerMinimized(true);
@@ -1387,6 +1427,7 @@ export default function ConvoyMap() {
   );
 
   const handleResetView = () => {
+    recenterZoom.current = undefined;
     setRecenterRequested(false);
     setCameraMode("free");
     const points = getRouteBoundsPoints(selectedRoute);
@@ -1660,6 +1701,7 @@ export default function ConvoyMap() {
           {perspective !== "initial" && (
             <Suspense fallback={null}>
               <ConvoyUrban enabled={is3D && connection === "online" && !basemapUnavailable} suspended={Boolean(pinTarget) || !plannerMinimized || locationPanelOpen || showMembers}
+                onZoomToBuildings={handleZoomToBuildings}
                 onExplore={() => { setCameraMode("free"); setLocationPanelOpen(false); setPlannerMinimized(true); }} />
             </Suspense>
           )}
@@ -1674,9 +1716,17 @@ export default function ConvoyMap() {
           {!pinTarget && <ConvoyMapToolbar locationOpen={locationPanelOpen} routeOpen={!plannerMinimized}
             following={cameraMode === "follow" && Boolean(liveFix)} locating={recenterRequested}
             onRecenter={handleRecenter}
-            onLocation={() => { setRecenterRequested(false); setLocationPanelOpen(open => !open); setPlannerMinimized(true); }}
-            onRoute={() => { setRecenterRequested(false); setLocationPanelOpen(false); setPlannerMinimized(minimized => !minimized); }}
+            onLocation={() => { recenterZoom.current = undefined; setRecenterRequested(false); setLocationPanelOpen(open => !open); setPlannerMinimized(true); }}
+            onRoute={() => { recenterZoom.current = undefined; setRecenterRequested(false); setLocationPanelOpen(false); setPlannerMinimized(minimized => !minimized); }}
             onReset={handleResetView} />}
+          {showLocationPrompt && (
+            <Button type="button" variant="secondary" className="absolute left-3 top-[4.5rem] z-30 h-10 gap-2 rounded-xl border shadow-md"
+              onClick={handleEnableLocation}>
+              <LocateFixed className="size-4" aria-hidden="true" />
+              {environmentError || locationPermissionState === "denied" ? "Location help"
+                : locationPermissionState === "granted" ? "Check location" : "Enable location"}
+            </Button>
+          )}
           {!pinTarget && plannerMinimized && !locationPanelOpen && locationOffscreen && cameraMode !== "follow" && (
             <Button size="sm" variant="secondary" className="absolute bottom-12 left-1/2 z-20 -translate-x-1/2 gap-2 border shadow-lg"
               onClick={handleRecenter}>
@@ -1688,7 +1738,13 @@ export default function ConvoyMap() {
               speedKph={originMode === "live" ? liveFix?.speed ?? null : null} is3D={is3D}
               locationStale={originMode === "live" && Boolean(stale && myLocation)}
               offline={connection !== "online"} rerouteStatus={rerouteStatus} updatedRoute={Boolean(activeDetour)}
-              onPlanRoute={() => { setLocationPanelOpen(false); setPlannerMinimized(false); }} />
+              locationPromptVisible={showLocationPrompt}
+              onPlanRoute={() => {
+                recenterZoom.current = undefined;
+                setRecenterRequested(false);
+                setLocationPanelOpen(false);
+                setPlannerMinimized(false);
+              }} />
           )}
           {(connection === "offline" || connection === "limited" || basemapUnavailable) && (
             <div role="status" className="pointer-events-none absolute right-3 top-3 z-20 max-w-[55%] rounded-lg border bg-card/95 px-2.5 py-1.5 text-right text-xs text-muted-foreground shadow-sm">
@@ -1714,6 +1770,12 @@ export default function ConvoyMap() {
                     {locationHint && (
                       <p className="mt-1 text-xs text-muted-foreground">{locationHint}</p>
                     )}
+                    {locationPermissionState === "denied" && !environmentError && (
+                      <p className="mt-1 text-xs text-muted-foreground">Turn on Location Services on your phone and allow location for this site in Safari or Chrome. Then check again.</p>
+                    )}
+                    {!liveFix && recenterZoom.current !== undefined && (
+                      <p className="mt-1 text-xs text-muted-foreground">You can also zoom to buildings at the current map center.</p>
+                    )}
                     <div className="mt-2 flex flex-wrap gap-2 text-[11px] text-muted-foreground">
                       {retryCount > 0 && <span className="rounded-full border px-2 py-1">Retries: {retryCount}</span>}
                       {locationSourceLabel && <span className="rounded-full border px-2 py-1">{locationSourceLabel}</span>}
@@ -1724,24 +1786,30 @@ export default function ConvoyMap() {
                   </div>
                   {locationLoading && <Loader2 className="mt-0.5 size-4 animate-spin text-muted-foreground" />}
                   <Button type="button" size="icon" variant="ghost" className="size-8 shrink-0" aria-label="Close location panel"
-                    onClick={() => { setRecenterRequested(false); setLocationPanelOpen(false); }}>
+                    onClick={() => { recenterZoom.current = undefined; setRecenterRequested(false); setLocationPanelOpen(false); }}>
                     <ChevronUp />
                   </Button>
                 </div>
 
                 <div className="mt-3 flex flex-wrap gap-2">
-                  <Button
+                  {!environmentError && <Button
                     size="sm"
                     variant="secondary"
                     onClick={handleRetryLocationAccess}
-                    disabled={Boolean(environmentError) || locationPhase === "requesting"}
+                    disabled={locationPhase === "requesting"}
                     aria-pressed={liveFix ? cameraMode === "follow" : undefined}
                     className="gap-2"
                   >
                     <LocateFixed className="h-4 w-4" />
                     {liveFix ? cameraMode === "follow" ? "Stop following" : "Follow my location"
-                      : needsPermission ? "Enable location" : "Retry location"}
-                  </Button>
+                      : locationPermissionState === "denied" ? "Check location again"
+                        : needsPermission ? "Enable location" : "Retry location"}
+                  </Button>}
+                  {!liveFix && recenterZoom.current !== undefined && (
+                    <Button size="sm" variant="outline" onClick={handleZoomAtMapCenter} disabled={!mapInstance}>
+                      Zoom at map center
+                    </Button>
+                  )}
                   {!liveFix && originMode === "live" && (
                     <Button size="sm" variant="outline" onClick={() => {
                       setLocationPanelOpen(false);
