@@ -3,6 +3,7 @@ import { LngLatBounds } from "maplibre-gl";
 import { Clock, Loader2, LocateFixed, Map as MapIcon, MapPin, Navigation, Route } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
+import { LocationPermissionHelp } from "@/components/LocationPermissionHelp";
 import {
   Map as AppMap,
   MapControls,
@@ -219,6 +220,7 @@ export function DestinationRoutePreview({
             </span>
           )}
         </div>
+        {permission === "denied" && !environmentError && <LocationPermissionHelp />}
         {preview && routeMessage && <p className="text-xs text-muted-foreground">{routeMessage}</p>}
         <div className="flex flex-wrap gap-2 border-t pt-4">
           <Button size="sm" asChild className="gap-2">

@@ -172,6 +172,12 @@ export function useConvoyPosition(enabled: boolean) {
     function requestDeviceLocation() {
       if (requestActive) return;
       stopAcquisition();
+      // A fresh user-initiated request may succeed after website settings change.
+      // Let the browser's geolocation response determine the new permission state.
+      if (permissionState === "denied") {
+        permissionState = "unknown";
+        setPermission("unknown");
+      }
       retries = 0;
       setAttempt(0);
       setError(null);
@@ -239,7 +245,10 @@ export function useConvoyPosition(enabled: boolean) {
       if (!permissionStatus) return;
       const { state } = permissionStatus;
       if (state === "denied") {
-        handleDenial();
+        // Some mobile browsers report denied before a geolocation request has
+        // actually run. Keep the request button available and let the native
+        // callback decide. A revoked active grant still stops tracking.
+        if (!requestActive && permissionState === "granted") handleDenial();
       } else {
         permissionState = state;
         setPermission(state);

@@ -26,6 +26,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ConvoyMapToolbar } from "@/components/ConvoyMapToolbar";
 import { ConvoyTurnBanner } from "@/components/ConvoyTurnBanner";
+import { ConvoyTripControl } from "@/components/ConvoyTripControl";
+import { LocationPermissionHelp } from "@/components/LocationPermissionHelp";
 import { SavedRouteLink } from "@/components/SavedRouteLink";
 import { useConnectionStatus } from "@/hooks/use-connection-status";
 import { getOfflineOwner, listOfflineTrips, saveOfflineTrip, type OfflineTrip } from "@/lib/offline-trips";
@@ -44,6 +46,7 @@ import {
 } from "@/lib/convoy-position";
 import { getQuickDestinationSuggestions, type DestinationSuggestion } from "@/lib/destination-suggestions";
 import { getGeolocationErrorMessage } from "@/lib/geolocation";
+import { startConvoyTrip } from "@/lib/convoy-trip-start";
 import { BUILDING_ZOOM, readCamera3D, saveCamera3D } from "@/lib/convoy-3d-camera";
 import {
   fetchDrivingRoutes,
@@ -348,6 +351,8 @@ export default function ConvoyMap() {
   const [storedRoute, setStoredRoute] = useState<Tables<"convoy_routes"> | null>(null);
   const [viaPin, setViaPin] = useState<{ point: Coordinate; destination: Coordinate } | null>(null);
   const [sharingRoute, setSharingRoute] = useState(false);
+  const [startingTrip, setStartingTrip] = useState(false);
+  const [navigationSession, setNavigationSession] = useState<{ convoyId: string; ownerId: string } | null>(null);
   const [showRouteChoices, setShowRouteChoices] = useState(true);
   const [isLoadingRoutes, setIsLoadingRoutes] = useState(false);
   const [routeOrigin, setRouteOrigin] = useState<Coordinate | null>(null);
@@ -506,6 +511,8 @@ export default function ConvoyMap() {
   }, [activeDetour, plannedRouteChoices]);
   const selectedChoice = activeDetour ? routeChoices[routeChoices.length - 1] : plannedChoice;
   const selectedRoute = selectedChoice?.route ?? null;
+  const navigationStarted = Boolean(navigationSession && navigationSession.convoyId === id
+    && navigationSession.ownerId === offlineOwner && convoy?.status !== "completed");
   const currentRouteSaved = Boolean(savedTrip && sameRoute(savedTrip.route, selectedRoute));
   const handleRerouted = useCallback((route: RouteOption, origin: Coordinate, viaPoint: Coordinate | null) => {
     const baseRoute = activeDetour?.baseRoute ?? plannedChoice?.route;
@@ -516,7 +523,7 @@ export default function ConvoyMap() {
   const rerouteStatus = useAutomaticRerouting({
     route: selectedRoute, destination, fix: liveFix,
     via: activeDetour ? activeDetour.via : plannedChoice?.label === "Via pinned road" ? via : null,
-    enabled: originMode === "live" && !pinTarget,
+    enabled: navigationStarted && originMode === "live" && !pinTarget,
     online: connection === "online", onRoute: handleRerouted,
   });
   const firstRoutePoint = selectedRoute?.coordinates[0];
@@ -571,7 +578,7 @@ export default function ConvoyMap() {
     : null;
   const locationSourceLabel = stale ? "Last known" : liveFix ? "Device location" : myLocation ? "Low accuracy" : null;
   const locationHint = liveFix || environmentError ? null
-    : locationPermissionState === "denied" ? "Allow location for this site in your browser settings, then retry."
+    : locationPermissionState === "denied" ? null
     : awaitingPermission ? "Choose Allow if the browser asks to use your location."
     : needsPermission ? "Enable location to use your current position."
     : manualOrigin ? "Your route from the selected starting point is still available."
@@ -1023,7 +1030,7 @@ export default function ConvoyMap() {
   };
   const handleRecenter = () => requestRecenter(false);
   const handleEnableLocation = () => {
-    if (environmentError || locationPermissionState === "denied") {
+    if (environmentError) {
       setPlannerMinimized(true);
       setLocationPanelOpen(true);
       return;
@@ -1226,6 +1233,65 @@ export default function ConvoyMap() {
   useEffect(() => {
     if (switchToLive && liveFix) applyLiveOrigin(liveFix);
   }, [applyLiveOrigin, liveFix, switchToLive]);
+
+  const handleStartTrip = async () => {
+    if (!id || !offlineOwner || startingTrip) return;
+    if (convoy?.status === "forming" && isLeader && user) {
+      if (connection !== "online") {
+        toast.error("Connect to the internet to start the convoy.");
+        return;
+      }
+      // Request location directly from the tap so mobile browsers can show the prompt.
+      if (!liveFix) handleEnableLocation();
+      setStartingTrip(true);
+      try {
+        const updated = await startConvoyTrip(id, user.id);
+        convoyRequestRef.current += 1;
+        setConvoy(updated);
+        toast.success("Convoy started.");
+      } catch {
+        toast.error("Couldn't start the convoy. Check your connection and try again.");
+        return;
+      } finally {
+        setStartingTrip(false);
+      }
+      if (!liveFix) {
+        toast.info("Enable location, then tap Start trip to begin navigation.");
+        return;
+      }
+    } else if (convoy?.status !== "active" && !(connection !== "online" && savedTrip)) {
+      return;
+    }
+
+    if (!liveFix) {
+      handleEnableLocation();
+      toast.info("Enable location, then tap Start trip to begin navigation.");
+      return;
+    }
+    if (!destination || selectedRoute?.mode !== "routed") {
+      setLocationPanelOpen(false);
+      setPlannerError(null);
+      setPlannerMinimized(false);
+      toast.info("Choose a driving route, then tap Start trip.");
+      return;
+    }
+    if (originMode !== "live") applyLiveOrigin(liveFix);
+    else {
+      hasCenteredOnUserRef.current = true;
+      setCameraMode("follow");
+      centerOnFix(liveFix);
+    }
+    setLocationPanelOpen(false);
+    setPlannerMinimized(true);
+    setShowMembers(false);
+    setNavigationSession({ convoyId: id, ownerId: offlineOwner });
+  };
+
+  const handleStopNavigation = () => {
+    setNavigationSession(null);
+    setCameraMode("free");
+    toast.info("Navigation stopped on this device.");
+  };
 
   const handleUseLiveOrigin = () => {
     if (liveFix) {
@@ -1496,6 +1562,10 @@ export default function ConvoyMap() {
           </Button>
           {viewToggle("ml-auto gap-1")}
         </div>
+        <ConvoyTripControl status={convoy?.status ?? null} isLeader={isLeader}
+          navigationStarted={navigationStarted} starting={startingTrip}
+          offlineRoute={connection !== "online" && Boolean(savedTrip)} online={connection === "online"}
+          onStart={() => { void handleStartTrip(); }} onStop={handleStopNavigation} />
       </header>
 
       <div className="relative flex-1 bg-muted">
@@ -1723,7 +1793,7 @@ export default function ConvoyMap() {
             <Button type="button" variant="secondary" className="absolute left-3 top-[4.5rem] z-30 h-10 gap-2 rounded-xl border shadow-md"
               onClick={handleEnableLocation}>
               <LocateFixed className="size-4" aria-hidden="true" />
-              {environmentError || locationPermissionState === "denied" ? "Location help"
+              {environmentError ? "Location help"
                 : locationPermissionState === "granted" ? "Check location" : "Enable location"}
             </Button>
           )}
@@ -1734,9 +1804,9 @@ export default function ConvoyMap() {
             </Button>
           )}
           {!pinTarget && plannerMinimized && !locationPanelOpen && (
-            <ConvoyTurnBanner route={selectedRoute} position={originMode === "live" ? liveFix ?? (stale ? myLocation : null) : null}
-              speedKph={originMode === "live" ? liveFix?.speed ?? null : null} is3D={is3D}
-              locationStale={originMode === "live" && Boolean(stale && myLocation)}
+            <ConvoyTurnBanner route={selectedRoute} position={navigationStarted && originMode === "live" ? liveFix ?? (stale ? myLocation : null) : null}
+              speedKph={navigationStarted && originMode === "live" ? liveFix?.speed ?? null : null} is3D={is3D}
+              locationStale={navigationStarted && originMode === "live" && Boolean(stale && myLocation)}
               offline={connection !== "online"} rerouteStatus={rerouteStatus} updatedRoute={Boolean(activeDetour)}
               locationPromptVisible={showLocationPrompt}
               onPlanRoute={() => {
@@ -1770,9 +1840,7 @@ export default function ConvoyMap() {
                     {locationHint && (
                       <p className="mt-1 text-xs text-muted-foreground">{locationHint}</p>
                     )}
-                    {locationPermissionState === "denied" && !environmentError && (
-                      <p className="mt-1 text-xs text-muted-foreground">Turn on Location Services on your phone and allow location for this site in Safari or Chrome. Then check again.</p>
-                    )}
+                    {locationPermissionState === "denied" && !environmentError && <LocationPermissionHelp />}
                     {!liveFix && recenterZoom.current !== undefined && (
                       <p className="mt-1 text-xs text-muted-foreground">You can also zoom to buildings at the current map center.</p>
                     )}
@@ -1802,7 +1870,7 @@ export default function ConvoyMap() {
                   >
                     <LocateFixed className="h-4 w-4" />
                     {liveFix ? cameraMode === "follow" ? "Stop following" : "Follow my location"
-                      : locationPermissionState === "denied" ? "Check location again"
+                      : locationPermissionState === "denied" ? "Request location again"
                         : needsPermission ? "Enable location" : "Retry location"}
                   </Button>}
                   {!liveFix && recenterZoom.current !== undefined && (

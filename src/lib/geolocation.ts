@@ -35,6 +35,12 @@ export type GeolocationPermissionState =
   | "unsupported"
   | "unknown";
 
+export function isStandaloneWebApp() {
+  if (typeof window === "undefined") return false;
+  const iosNavigator = navigator as Navigator & { standalone?: boolean };
+  return window.matchMedia?.("(display-mode: standalone)").matches === true || iosNavigator.standalone === true;
+}
+
 export type ApproximateLocation = {
   lat: number;
   lng: number;

@@ -23,6 +23,7 @@ import type { Convoy, ConvoyMember, Profile } from "@/types/convoy";
 import { useConvoyPlaceSearch } from "@/hooks/use-convoy-place-search";
 import { parseCoordinateSuggestion } from "@/lib/convoy-place-search";
 import { isValidCoordinate } from "@/lib/convoy-position";
+import { startConvoyTrip } from "@/lib/convoy-trip-start";
 import {
   getQuickDestinationSuggestions,
   type DestinationSuggestion,
@@ -41,6 +42,7 @@ export default function ConvoyDashboard() {
   const [destinationInput, setDestinationInput] = useState("");
   const [selectedCoords, setSelectedCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [settingDest, setSettingDest] = useState(false);
+  const [startingConvoy, setStartingConvoy] = useState(false);
   const [destinationDialogOpen, setDestinationDialogOpen] = useState(false);
   const [regroupOpen, setRegroupOpen] = useState(false);
   const [regroupMessage, setRegroupMessage] = useState("");
@@ -151,13 +153,16 @@ export default function ConvoyDashboard() {
   };
 
   const handleStartConvoy = async () => {
-    await supabase.from("convoys").update({ status: "active" }).eq("id", id!);
-    await supabase.from("trip_events").insert({
-      convoy_id: id!,
-      event_type: "convoy.started",
-      user_id: user!.id,
-    });
-    toast.success("Convoy is now active!");
+    if (!id || !user || startingConvoy) return;
+    setStartingConvoy(true);
+    try {
+      setConvoy(await startConvoyTrip(id, user.id));
+      toast.success("Convoy is now active!");
+    } catch {
+      toast.error("Couldn't start the convoy. Check your connection and try again.");
+    } finally {
+      setStartingConvoy(false);
+    }
   };
 
   const handleEndConvoy = async () => {
@@ -473,8 +478,8 @@ export default function ConvoyDashboard() {
                 <Bell className="size-4" /> Alerts
               </Button>
               {isLeader && convoy.status === "forming" && (
-                <Button onClick={handleStartConvoy} className="w-full justify-start">
-                  <Play className="size-4" /> Start convoy
+                <Button onClick={handleStartConvoy} disabled={startingConvoy} className="w-full justify-start">
+                  <Play className="size-4" /> {startingConvoy ? "Starting…" : "Start convoy"}
                 </Button>
               )}
               {isLeader && convoy.status === "active" && (

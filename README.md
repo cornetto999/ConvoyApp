@@ -42,10 +42,18 @@ on the device and sync between tabs; select Auto to restore the schedule.
 
 ## Location on phones
 
-Open the deployed Convoy address over HTTPS in Safari or Chrome. On the convoy
-map, tap **Enable location** and choose **Allow** when the browser asks. Turn on
+Open the deployed Convoy address over HTTPS in Safari, Chrome, or the Home Screen
+web app. On the convoy map, tap **Enable location** and choose **Allow** when the
+device asks. Turn on
 the phone's Location Services and allow location for the site if access was
-previously blocked. The map's **Location help** panel explains how to retry.
+previously blocked. In iPhone Safari, open **Page Menu → Website Settings →
+Location** and choose **Ask** or **Allow**. Check **Settings → Privacy & Security
+→ Location Services** if needed. The map's location panel offers another request
+after changing the setting. Browsers may decline to show a new prompt after a
+previous denial until the user changes the site setting.
+If the Home Screen app still cannot get a location, try the same site directly
+in Safari and check Location Services. Return to the Home Screen app and request
+location again. Permission behavior can differ between the two views.
 
 An HTTP address on a local network cannot request location on a phone. The
 `localhost` exception applies to the device running the server, so opening a

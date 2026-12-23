@@ -120,6 +120,45 @@ describe("convoy location recovery", () => {
     expect(result.current.phase).toBe("requesting");
   });
 
+  it("lets a user request location when a mobile browser initially reports denied", async () => {
+    const { geolocation, permission } = setupBrowser("denied");
+    const { result } = await mountTracker();
+    expect(result.current.permission).toBe("unknown");
+    expect(result.current.error).toBeNull();
+    act(() => result.current.retry.current());
+    expect(geolocation.getCurrentPosition).toHaveBeenCalledOnce();
+    act(() => permission.dispatchEvent(new Event("change")));
+    expect(result.current.phase).toBe("requesting");
+    act(() => geolocation.getCurrentPosition.mock.calls[0][0](createPosition(12)));
+    expect(result.current.permission).toBe("granted");
+    expect(result.current.phase).toBe("tracking");
+  });
+
+  it("reports a native denial and allows another user-initiated request", async () => {
+    const { geolocation } = setupBrowser("prompt");
+    const { result } = await mountTracker();
+    act(() => result.current.retry.current());
+    act(() => geolocation.getCurrentPosition.mock.calls[0][1]({ ...timeout, code: 1 }));
+    expect(result.current.permission).toBe("denied");
+    act(() => result.current.retry.current());
+    expect(result.current.phase).toBe("requesting");
+    expect(result.current.permission).toBe("unknown");
+    act(() => geolocation.getCurrentPosition.mock.calls[1][0](createPosition(12)));
+    expect(result.current.phase).toBe("tracking");
+  });
+
+  it("stops tracking when an existing location grant is revoked", async () => {
+    const { geolocation, permission } = setupBrowser("granted");
+    const { result } = await mountTracker();
+    expect(geolocation.watchPosition).toHaveBeenCalledOnce();
+    act(() => {
+      permission.state = "denied";
+      permission.dispatchEvent(new Event("change"));
+    });
+    expect(result.current.permission).toBe("denied");
+    expect(geolocation.clearWatch).toHaveBeenCalledOnce();
+  });
+
   it("explains why a phone on an HTTP network address cannot request location", async () => {
     const { geolocation } = setupBrowser("prompt");
     vi.stubGlobal("isSecureContext", false);
