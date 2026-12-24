@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle, ArrowUp, ArrowUpLeft, ArrowUpRight, CornerUpLeft, CornerUpRight,
-  MapPin, Navigation, RotateCcw, RotateCw, TrendingDown, TrendingUp,
+  MapPin, Navigation, RotateCcw, RotateCw, TrendingDown, TrendingUp, X,
 } from "lucide-react";
 import type { Coordinate } from "@/lib/convoy-position";
 import { formatDistance, type RouteOption } from "@/lib/convoy-routing";
@@ -32,6 +32,7 @@ type Props = {
   is3D: boolean;
   locationPromptVisible?: boolean;
   onPlanRoute: () => void;
+  onStopNavigation?: () => void;
 };
 
 type Match = { path: NavigationPath; position: Coordinate; progress: RouteProgress };
@@ -39,6 +40,7 @@ type Match = { path: NavigationPath; position: Coordinate; progress: RouteProgre
 export function ConvoyTurnBanner({
   route, position, speedKph = null, offline = false, locationStale = false, rerouteStatus = "idle",
   updatedRoute = false, is3D, locationPromptVisible = false, onPlanRoute,
+  onStopNavigation,
 }: Props) {
   const path = useMemo(() => route?.mode === "routed" && route.maneuvers?.length
     ? buildNavigationPath(route) : null, [route]);
@@ -91,7 +93,12 @@ export function ConvoyTurnBanner({
   const sharp = route && guidance && guidance.status !== "off-route" && guidance.status !== "arrived"
     ? findSharpTurn(route, progress, speedKph) : null;
   const reduceSpeed = !locationStale && shouldReduceSpeed(sharp, slope, speedKph);
-  const placement = `absolute left-3 ${locationPromptVisible ? "top-32" : "top-20"} z-20 ${is3D ? "w-[min(20rem,calc(100%-4.75rem))]" : "w-[min(20rem,calc(100%-1.5rem))]"}`;
+  const placement = `absolute left-3 ${onStopNavigation ? "top-3" : locationPromptVisible ? "top-32" : "top-20"} z-20 ${is3D && !onStopNavigation ? "w-[min(20rem,calc(100%-4.75rem))]" : "w-[min(24rem,calc(100%-1.5rem))]"}`;
+  const stopButton = onStopNavigation && <button type="button" aria-label="Stop navigation"
+    onClick={onStopNavigation}
+    className="pointer-events-auto ml-auto flex size-9 shrink-0 items-center justify-center rounded-full border border-border/70 bg-background/70 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+    <X className="size-4" aria-hidden="true" />
+  </button>;
   const rerouteMessage = rerouteStatus === "recalculating" ? "Recalculating route…"
     : rerouteStatus === "offline" ? "Offline · showing last route"
     : rerouteStatus === "failed" ? "Couldn't update route · retrying" : null;
@@ -102,14 +109,22 @@ export function ConvoyTurnBanner({
   </p>;
 
   if (!guidance) {
-    if (path && position && !currentMatch) return null;
-    if (rerouteNotice) return <div className={`${placement} pointer-events-none rounded-xl border bg-card/95 p-3 shadow-lg`}>{rerouteNotice}</div>;
+    if (path && position && !currentMatch) return <div aria-label="Turn guidance"
+      className={`${placement} flex items-center gap-2 rounded-xl border bg-card/95 p-3 text-sm font-medium text-foreground shadow-lg backdrop-blur-md`}>
+      <Navigation className="size-4 shrink-0 text-primary" aria-hidden="true" />
+      <span role="status" className="min-w-0 flex-1">Finding your position on the route…</span>
+      {stopButton}
+    </div>;
+    if (rerouteNotice) return <div className={`${placement} flex items-center gap-2 rounded-xl border bg-card/95 p-3 shadow-lg`}>
+      <div className="min-w-0 flex-1">{rerouteNotice}</div>{stopButton}
+    </div>;
     return (
       <div className={placement}>
         <button type="button" onClick={onPlanRoute}
           className="flex max-w-full items-center gap-2 rounded-xl border bg-card/95 px-3 py-2 text-left text-xs font-medium text-foreground shadow-md backdrop-blur-md hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <Navigation className="size-4 shrink-0 text-primary" aria-hidden="true" />
-          {route ? "Turn guidance unavailable" : "Plan a route for turn guidance"}
+          <span className="min-w-0 flex-1">{route ? "Turn guidance unavailable" : "Plan a route for turn guidance"}</span>
+          {stopButton}
         </button>
       </div>
     );
@@ -140,6 +155,7 @@ export function ConvoyTurnBanner({
         {guidance.status !== "off-route" && guidance.status !== "arrived" && (
           <span className="shrink-0 text-sm font-bold tabular-nums">{formatTurnDistance(guidance.turnDistance)}</span>
         )}
+        {stopButton}
       </div>
       <p className="mt-1.5 pl-0.5 text-[11px] text-muted-foreground">
         {locationStale ? "Last GPS position · " : updatedRoute ? "Updated route · "

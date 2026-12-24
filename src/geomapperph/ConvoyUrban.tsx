@@ -21,6 +21,7 @@ type Picked = {
 type Props = {
   enabled: boolean;
   suspended?: boolean;
+  hideControls?: boolean;
   onExplore?: () => void;
   onZoomToBuildings?: () => void;
 };
@@ -89,7 +90,7 @@ const extras: Record<string, keyof Layers> = {
   "urban-intersections": "intersections", "urban-landmarks": "landmarks",
 };
 
-function TileScene({ map, enabled, suspended, onExplore, onZoomToBuildings, settings, setSettings, fallback, setFallback, selected, setSelected }: Props & {
+function TileScene({ map, enabled, suspended, hideControls = false, onExplore, onZoomToBuildings, settings, setSettings, fallback, setFallback, selected, setSelected }: Props & {
   map: MapRef; settings: Layers; setSettings: Dispatch<SetStateAction<Layers>>;
   fallback: number; setFallback: (n: number) => void; selected: Picked | null; setSelected: (s: Picked | null) => void;
 }) {
@@ -204,7 +205,7 @@ function TileScene({ map, enabled, suspended, onExplore, onZoomToBuildings, sett
   }, [base, map, settings, enabled]);
 
   useEffect(() => {
-    if (!mode || !base) return;
+    if (!mode || hideControls || !base) return;
     const click = (e: MapMouseEvent) => {
       const hits = map.queryRenderedFeatures(e.point);
       if (hits.some(f => f.source.startsWith("route-source-") || f.source.startsWith("cluster-source-"))) return;
@@ -219,7 +220,7 @@ function TileScene({ map, enabled, suspended, onExplore, onZoomToBuildings, sett
     };
     map.on("click", click);
     return () => { map.off("click", click); };
-  }, [map, mode, base, setSelected]);
+  }, [map, mode, base, hideControls, setSelected]);
 
   useEffect(() => {
     if (!base || selected?.id == null || !enabled) return;
@@ -238,7 +239,7 @@ function TileScene({ map, enabled, suspended, onExplore, onZoomToBuildings, sett
   };
   return (
     <>
-      <div className="convoy-urban-tools absolute right-3 top-3 z-30 flex flex-col items-end gap-2">
+      {!hideControls && <><div className="convoy-urban-tools absolute right-3 top-3 z-30 flex flex-col items-end gap-2">
         <Button type="button" variant="outline" size="icon" aria-label="3D Layers" title="3D layers"
           aria-expanded={show} aria-controls="convoy-urban-layers"
           className="size-12 shrink-0 rounded-2xl bg-card/95 shadow-lg backdrop-blur-md hover:bg-muted hover:text-foreground" onClick={() => setShow(!show)}>
@@ -278,7 +279,7 @@ function TileScene({ map, enabled, suspended, onExplore, onZoomToBuildings, sett
           else { explore.current?.(); map.zoomTo(BUILDING_ZOOM, { duration: 1000 }); }
         }}><Box className="size-5" /><span className="text-xs font-semibold">{onZoomToBuildings ? "Buildings near me" : "Zoom to buildings"}</span></Button>
       {!base && <p className="pointer-events-none absolute bottom-32 left-1/2 z-10 w-max max-w-[85%] -translate-x-1/2 rounded-lg bg-card p-2 text-center text-xs">Building tiles unavailable in this style.</p>}
-      {selected && <TilePopup selected={selected} fallback={fallback} close={() => { setOrbit(false); setSelected(null); }} />}
+      {selected && <TilePopup selected={selected} fallback={fallback} close={() => { setOrbit(false); setSelected(null); }} />}</>}
     </>
   );
 }

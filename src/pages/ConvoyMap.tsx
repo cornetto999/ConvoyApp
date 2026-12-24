@@ -34,6 +34,7 @@ import { getOfflineOwner, listOfflineTrips, saveOfflineTrip, type OfflineTrip } 
 import { offlineMapStyles } from "@/lib/offline-map-style";
 import { useAutomaticRerouting } from "@/hooks/use-automatic-rerouting";
 import { useConvoyPosition } from "@/hooks/use-convoy-position";
+import { useScreenWakeLock } from "@/hooks/use-screen-wake-lock";
 import { useConvoyPlaceSearch } from "@/hooks/use-convoy-place-search";
 import { coordinateSuggestion, parseCoordinateSuggestion } from "@/lib/convoy-place-search";
 import {
@@ -47,6 +48,7 @@ import {
 import { getQuickDestinationSuggestions, type DestinationSuggestion } from "@/lib/destination-suggestions";
 import { getGeolocationErrorMessage } from "@/lib/geolocation";
 import { startConvoyTrip } from "@/lib/convoy-trip-start";
+import { getFollowHeading, headingDifference, movedEnoughToUpdateHeading } from "@/lib/convoy-heading";
 import { BUILDING_ZOOM, readCamera3D, saveCamera3D } from "@/lib/convoy-3d-camera";
 import {
   fetchDrivingRoutes,
@@ -390,6 +392,8 @@ export default function ConvoyMap() {
   const [mapReady, setMapReady] = useState(false);
   const [basemapUnavailable, setBasemapUnavailable] = useState(false);
   const [cameraMode, setCameraMode] = useState<"overview" | "free" | "follow">("overview");
+  const previousFollowFixRef = useRef<typeof liveFix>(null);
+  const followHeadingRef = useRef<number | null>(null);
   const [recenterRequested, setRecenterRequested] = useState(false);
   const recenterNorth = useRef(false);
   const recenterZoom = useRef<number | undefined>(undefined);
@@ -513,6 +517,7 @@ export default function ConvoyMap() {
   const selectedRoute = selectedChoice?.route ?? null;
   const navigationStarted = Boolean(navigationSession && navigationSession.convoyId === id
     && navigationSession.ownerId === offlineOwner && convoy?.status !== "completed");
+  useScreenWakeLock(navigationStarted);
   const currentRouteSaved = Boolean(savedTrip && sameRoute(savedTrip.route, selectedRoute));
   const handleRerouted = useCallback((route: RouteOption, origin: Coordinate, viaPoint: Coordinate | null) => {
     const baseRoute = activeDetour?.baseRoute ?? plannedChoice?.route;
@@ -902,7 +907,7 @@ export default function ConvoyMap() {
       if (originalEvent) {
         recenterZoom.current = undefined;
         setRecenterRequested(false);
-        setCameraMode("free");
+        if (!navigationStarted) setCameraMode("free");
       }
     };
     mapInstance.on("movestart", pauseCamera);
@@ -913,7 +918,7 @@ export default function ConvoyMap() {
       mapInstance.off("dragstart", pauseCamera);
       mapInstance.off("zoomstart", pauseCamera);
     };
-  }, [mapInstance]);
+  }, [mapInstance, navigationStarted]);
 
   const rememberCamera3D = useCallback((map: MapRef) => {
     const next = { pitch: map.getPitch(), bearing: map.getBearing() };
@@ -965,9 +970,21 @@ export default function ConvoyMap() {
     if (!mapInstance || !liveFix || pinTarget) return;
 
     if (cameraMode === "follow") {
+      const previousFix = previousFollowFixRef.current;
+      const heading = getFollowHeading(liveFix, previousFix, followHeadingRef.current);
+      const hasCourse = liveFix.heading !== null && (liveFix.speed === null || liveFix.speed >= 2);
+      if (hasCourse || movedEnoughToUpdateHeading(previousFix, liveFix)) previousFollowFixRef.current = liveFix;
+      if (heading !== null) followHeadingRef.current = heading;
       const follow = () => {
-        if (haversineMeters(mapInstance.getCenter(), liveFix) < FOLLOW_THRESHOLD_METERS) return;
-        mapInstance.easeTo({ center: [liveFix.lng, liveFix.lat], duration: 450 });
+        const centerChanged = haversineMeters(mapInstance.getCenter(), liveFix) >= FOLLOW_THRESHOLD_METERS;
+        const bearingChanged = navigationStarted && heading !== null
+          && headingDifference(mapInstance.getBearing(), heading) >= 4;
+        if (!centerChanged && !bearingChanged) return;
+        mapInstance.easeTo({
+          ...(centerChanged ? { center: [liveFix.lng, liveFix.lat] as [number, number] } : {}),
+          ...(bearingChanged ? { bearing: heading } : {}),
+          duration: 450,
+        });
       };
       if (!mapInstance.isMoving()) {
         follow();
@@ -986,7 +1003,7 @@ export default function ConvoyMap() {
       setCameraMode("follow");
       centerOnFix(liveFix);
     }
-  }, [cameraMode, centerOnFix, liveFix, mapInstance, originMode, pinTarget, recenterRequested]);
+  }, [cameraMode, centerOnFix, liveFix, mapInstance, navigationStarted, originMode, pinTarget, recenterRequested]);
 
   useEffect(() => {
     if (!mapInstance || !liveFix) { setLocationOffscreen(false); return; }
@@ -1281,9 +1298,13 @@ export default function ConvoyMap() {
       setCameraMode("follow");
       centerOnFix(liveFix);
     }
+    previousFollowFixRef.current = liveFix;
+    followHeadingRef.current = getFollowHeading(liveFix, null, followHeadingRef.current);
     setLocationPanelOpen(false);
     setPlannerMinimized(true);
     setShowMembers(false);
+    setPinTarget(null);
+    setSelectedSpeedUserId(null);
     setNavigationSession({ convoyId: id, ownerId: offlineOwner });
   };
 
@@ -1503,8 +1524,10 @@ export default function ConvoyMap() {
   };
 
   return (
-    <div className="flex h-[calc(100dvh-4rem)] flex-col bg-background">
-      <header className="z-20 shrink-0 border-b border-border/80 bg-card/80 backdrop-blur-sm">
+    <div className={navigationStarted
+      ? "fixed inset-0 z-[100] flex h-dvh w-screen flex-col overflow-hidden bg-background"
+      : "flex h-[calc(100dvh-4rem)] flex-col bg-background"}>
+      {!navigationStarted && <header className="z-20 shrink-0 border-b border-border/80 bg-card/80 backdrop-blur-sm">
         <div className="flex h-14 items-center justify-between gap-3 px-4">
           <div className="flex min-w-0 items-center gap-3">
             <Button variant="ghost" size="icon" aria-label="Go back"
@@ -1566,7 +1589,7 @@ export default function ConvoyMap() {
           navigationStarted={navigationStarted} starting={startingTrip}
           offlineRoute={connection !== "online" && Boolean(savedTrip)} online={connection === "online"}
           onStart={() => { void handleStartTrip(); }} onStop={handleStopNavigation} />
-      </header>
+      </header>}
 
       <div className="relative flex-1 bg-muted">
         <AppMap
@@ -1607,7 +1630,7 @@ export default function ConvoyMap() {
             </MapMarker>
           )}
 
-          {mapViewMode === "members" &&
+          {!navigationStarted && mapViewMode === "members" &&
             locations.map((location) => {
               const member = getMemberForLocation(location);
               if (!member || location.user_id === userId) return null;
@@ -1650,10 +1673,10 @@ export default function ConvoyMap() {
           {mapViewMode === "members" && myLocation && (
             <MapMarker longitude={myLocation.lng} latitude={myLocation.lat} anchor="center">
               <MarkerContent>
-                <MemberSpeedLabel speed={liveFix?.speed ?? null} stale={stale} />
-                <CurrentLocationMarker heading={myLocation.heading} precise={Boolean(liveFix)} />
+                {!navigationStarted && <MemberSpeedLabel speed={liveFix?.speed ?? null} stale={stale} />}
+                <CurrentLocationMarker heading={navigationStarted ? null : myLocation.heading} precise={Boolean(liveFix)} />
               </MarkerContent>
-              <MarkerPopup className="min-w-[170px]">
+              {!navigationStarted && <MarkerPopup className="min-w-[170px]">
                 <div className="space-y-1">
                   <p className="font-semibold">{stale ? "Last known location" : liveFix ? "Your location" : "Low-accuracy location"}</p>
                   <p className="text-xs text-muted-foreground">
@@ -1669,11 +1692,11 @@ export default function ConvoyMap() {
                     Fix time: {new Date(myLocation.timestamp).toLocaleTimeString()}
                   </p>
                 </div>
-              </MarkerPopup>
+              </MarkerPopup>}
             </MapMarker>
           )}
 
-          {mapViewMode === "speed" && speedClusterData.features.length > 0 && (
+          {!navigationStarted && mapViewMode === "speed" && speedClusterData.features.length > 0 && (
             <MapClusterLayer<SpeedPointProperties>
               data={speedClusterData}
               clusterRadius={50}
@@ -1685,7 +1708,7 @@ export default function ConvoyMap() {
             />
           )}
 
-          {mapViewMode === "speed" && selectedSpeedPoint && (
+          {!navigationStarted && mapViewMode === "speed" && selectedSpeedPoint && (
             <MapPopup
               key={selectedSpeedPoint.properties.userId}
               longitude={selectedSpeedPoint.geometry.coordinates[0]}
@@ -1708,7 +1731,7 @@ export default function ConvoyMap() {
             </MapPopup>
           )}
 
-          {activeGapAlert && (
+          {!navigationStarted && activeGapAlert && (
             <MapPopup
               key={`gap-alert-${activeGapAlert.userId}`}
               longitude={activeGapAlert.coordinates[0]}
@@ -1733,7 +1756,7 @@ export default function ConvoyMap() {
               <MarkerContent>
                 <DestinationMarker />
               </MarkerContent>
-              <MarkerPopup className="min-w-[200px]">
+              {!navigationStarted && <MarkerPopup className="min-w-[200px]">
                 <div className="space-y-1">
                   <p className="font-semibold">{selectedDestination ? "Selected destination" : "Destination"}</p>
                   <p className="text-sm text-foreground/80">{visibleDestination.name}</p>
@@ -1741,11 +1764,11 @@ export default function ConvoyMap() {
                     {visibleDestination.lat.toFixed(6)}, {visibleDestination.lng.toFixed(6)}
                   </p>
                 </div>
-              </MarkerPopup>
+              </MarkerPopup>}
             </MapMarker>
           )}
 
-          {originMode === "manual" && manualOrigin && (
+          {!navigationStarted && originMode === "manual" && manualOrigin && (
             <MapMarker longitude={manualOrigin.lng} latitude={manualOrigin.lat} anchor="bottom">
               <MarkerContent>
                 <div className="relative">
@@ -1767,29 +1790,31 @@ export default function ConvoyMap() {
             </MapMarker>
           )}
 
-          {viewToggle("absolute right-3 top-3 z-20 hidden gap-1 shadow-md convoy-fullscreen-view")}
+          {!navigationStarted && viewToggle("absolute right-3 top-3 z-20 hidden gap-1 shadow-md convoy-fullscreen-view")}
           {perspective !== "initial" && (
             <Suspense fallback={null}>
-              <ConvoyUrban enabled={is3D && connection === "online" && !basemapUnavailable} suspended={Boolean(pinTarget) || !plannerMinimized || locationPanelOpen || showMembers}
+              <ConvoyUrban enabled={is3D && connection === "online" && !basemapUnavailable}
+                suspended={Boolean(pinTarget) || !plannerMinimized || locationPanelOpen || showMembers}
+                hideControls={navigationStarted}
                 onZoomToBuildings={handleZoomToBuildings}
                 onExplore={() => { setCameraMode("free"); setLocationPanelOpen(false); setPlannerMinimized(true); }} />
             </Suspense>
           )}
-          <MapControls
+          {!navigationStarted && <MapControls
             position="bottom-left"
             showZoom
             showCompass
             showFullscreen
             onResetBearing={handleCompassRecenter}
             compassLabel="Recenter on my location and face north"
-          />
-          {!pinTarget && <ConvoyMapToolbar locationOpen={locationPanelOpen} routeOpen={!plannerMinimized}
+          />}
+          {!navigationStarted && !pinTarget && <ConvoyMapToolbar locationOpen={locationPanelOpen} routeOpen={!plannerMinimized}
             following={cameraMode === "follow" && Boolean(liveFix)} locating={recenterRequested}
             onRecenter={handleRecenter}
             onLocation={() => { recenterZoom.current = undefined; setRecenterRequested(false); setLocationPanelOpen(open => !open); setPlannerMinimized(true); }}
             onRoute={() => { recenterZoom.current = undefined; setRecenterRequested(false); setLocationPanelOpen(false); setPlannerMinimized(minimized => !minimized); }}
             onReset={handleResetView} />}
-          {showLocationPrompt && (
+          {!navigationStarted && showLocationPrompt && (
             <Button type="button" variant="secondary" className="absolute left-3 top-[4.5rem] z-30 h-10 gap-2 rounded-xl border shadow-md"
               onClick={handleEnableLocation}>
               <LocateFixed className="size-4" aria-hidden="true" />
@@ -1797,7 +1822,7 @@ export default function ConvoyMap() {
                 : locationPermissionState === "granted" ? "Check location" : "Enable location"}
             </Button>
           )}
-          {!pinTarget && plannerMinimized && !locationPanelOpen && locationOffscreen && cameraMode !== "follow" && (
+          {!navigationStarted && !pinTarget && plannerMinimized && !locationPanelOpen && locationOffscreen && cameraMode !== "follow" && (
             <Button size="sm" variant="secondary" className="absolute bottom-12 left-1/2 z-20 -translate-x-1/2 gap-2 border shadow-lg"
               onClick={handleRecenter}>
               <LocateFixed className="size-4" /> Location off screen · Recenter
@@ -1808,7 +1833,8 @@ export default function ConvoyMap() {
               speedKph={navigationStarted && originMode === "live" ? liveFix?.speed ?? null : null} is3D={is3D}
               locationStale={navigationStarted && originMode === "live" && Boolean(stale && myLocation)}
               offline={connection !== "online"} rerouteStatus={rerouteStatus} updatedRoute={Boolean(activeDetour)}
-              locationPromptVisible={showLocationPrompt}
+              locationPromptVisible={!navigationStarted && showLocationPrompt}
+              onStopNavigation={navigationStarted ? handleStopNavigation : undefined}
               onPlanRoute={() => {
                 recenterZoom.current = undefined;
                 setRecenterRequested(false);
@@ -1816,7 +1842,7 @@ export default function ConvoyMap() {
                 setPlannerMinimized(false);
               }} />
           )}
-          {(connection === "offline" || connection === "limited" || basemapUnavailable) && (
+          {!navigationStarted && (connection === "offline" || connection === "limited" || basemapUnavailable) && (
             <div role="status" className="pointer-events-none absolute right-3 top-3 z-20 max-w-[55%] rounded-lg border bg-card/95 px-2.5 py-1.5 text-right text-xs text-muted-foreground shadow-sm">
               <span className="font-semibold text-foreground">Route-only view</span>
               <span className="block">{connection !== "online" ? "Live map and members unavailable" : "Map tiles unavailable"}</span>
@@ -1825,7 +1851,7 @@ export default function ConvoyMap() {
               <a className="pointer-events-auto underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap</a>
             </div>
           )}
-          {!pinTarget && locationPanelOpen && (
+          {!navigationStarted && !pinTarget && locationPanelOpen && (
             <div className="absolute left-3 top-20 z-30 max-h-[calc(100%-6rem)] overflow-y-auto">
               <div id="convoy-location-panel" className="w-[min(360px,calc(100vw-1.5rem))] space-y-3 rounded-2xl border bg-card/95 p-4 shadow-lg backdrop-blur-md">
                 <div className="flex items-start justify-between gap-3">
@@ -1893,7 +1919,7 @@ export default function ConvoyMap() {
             </div>
           )}
 
-          {!pinTarget && !plannerMinimized && (
+          {!navigationStarted && !pinTarget && !plannerMinimized && (
             <div id="convoy-route-panel" className="absolute left-3 top-20 z-30 w-[min(420px,calc(100vw-1.5rem))] max-h-[calc(100%-6rem)] space-y-2 overflow-y-auto">
               <form
                 className="space-y-3 rounded-2xl border bg-card/95 p-4 shadow-lg backdrop-blur-md"
@@ -2173,7 +2199,7 @@ export default function ConvoyMap() {
         </AppMap>
 
 
-        {isLoadingRoutes && (
+        {!navigationStarted && isLoadingRoutes && (
           <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-background/20">
             <div className="rounded-full border bg-card/95 p-4 shadow-lg backdrop-blur-sm">
               <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
@@ -2181,7 +2207,7 @@ export default function ConvoyMap() {
           </div>
         )}
 
-        {showMembers && (
+        {!navigationStarted && showMembers && (
           <div className="absolute top-20 right-3 z-30 max-h-[60vh] w-72 overflow-y-auto rounded-xl border bg-card/95 p-4 shadow-xl backdrop-blur-md">
             <div className="space-y-3">
               <h3 className="flex items-center gap-2 text-sm font-semibold">
@@ -2230,7 +2256,7 @@ export default function ConvoyMap() {
         )}
       </div>
 
-      <div className="shrink-0 border-t border-border/50 bg-card/80 p-4 backdrop-blur-sm">
+      {!navigationStarted && <div className="shrink-0 border-t border-border/50 bg-card/80 p-4 backdrop-blur-sm">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-sm">
             <MapPin className="h-4 w-4 text-primary" />
@@ -2253,7 +2279,7 @@ export default function ConvoyMap() {
             )}
           </div>
         </div>
-      </div>
+      </div>}
     </div>
   );
 }
