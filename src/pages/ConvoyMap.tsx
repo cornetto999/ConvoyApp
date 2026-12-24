@@ -49,6 +49,14 @@ import { getQuickDestinationSuggestions, type DestinationSuggestion } from "@/li
 import { getGeolocationErrorMessage } from "@/lib/geolocation";
 import { startConvoyTrip } from "@/lib/convoy-trip-start";
 import { getFollowHeading, headingDifference, movedEnoughToUpdateHeading } from "@/lib/convoy-heading";
+import {
+  buildNavigationPath,
+  OFF_ROUTE_METERS,
+  projectRouteProgress,
+  remainingRouteCoordinates,
+  type NavigationPath,
+  type RouteProgress,
+} from "@/lib/convoy-navigation";
 import { BUILDING_ZOOM, readCamera3D, saveCamera3D } from "@/lib/convoy-3d-camera";
 import {
   fetchDrivingRoutes,
@@ -518,6 +526,35 @@ export default function ConvoyMap() {
   const navigationStarted = Boolean(navigationSession && navigationSession.convoyId === id
     && navigationSession.ownerId === offlineOwner && convoy?.status !== "completed");
   useScreenWakeLock(navigationStarted);
+  const navigationPath = useMemo(() => selectedRoute?.mode === "routed"
+    ? buildNavigationPath(selectedRoute) : null, [selectedRoute]);
+  const previousNavigationProgressRef = useRef<{
+    path: NavigationPath;
+    position: Coordinate;
+    progress: RouteProgress;
+  } | null>(null);
+  const [navigationProgress, setNavigationProgress] = useState<{
+    path: NavigationPath;
+    progress: RouteProgress;
+  } | null>(null);
+  useEffect(() => {
+    if (!navigationStarted || originMode !== "live" || !liveFix || !navigationPath) {
+      previousNavigationProgressRef.current = null;
+      setNavigationProgress(null);
+      return;
+    }
+    const previous = previousNavigationProgressRef.current?.path === navigationPath
+      ? previousNavigationProgressRef.current : null;
+    const progress = projectRouteProgress(navigationPath, liveFix,
+      previous ? { position: previous.position, meters: previous.progress.meters } : undefined);
+    if (progress.offRouteMeters <= OFF_ROUTE_METERS) {
+      previousNavigationProgressRef.current = { path: navigationPath, position: liveFix, progress };
+    }
+    setNavigationProgress({ path: navigationPath, progress });
+  }, [liveFix, navigationPath, navigationStarted, originMode]);
+  const remainingNavigationRoute = navigationProgress?.path === navigationPath
+    && navigationProgress.progress.offRouteMeters <= OFF_ROUTE_METERS
+    ? remainingRouteCoordinates(navigationPath, navigationProgress.progress.meters) : null;
   const currentRouteSaved = Boolean(savedTrip && sameRoute(savedTrip.route, selectedRoute));
   const handleRerouted = useCallback((route: RouteOption, origin: Coordinate, viaPoint: Coordinate | null) => {
     const baseRoute = activeDetour?.baseRoute ?? plannedChoice?.route;
@@ -1603,16 +1640,20 @@ export default function ConvoyMap() {
           styles={connection === "online" && !basemapUnavailable ? undefined : offlineMapStyles}
         >
           {myLocation && <MapRoute coordinates={gpsOutline} color={liveFix ? "#3b82f6" : "#64748b"} width={2} opacity={0.55} interactive={false} />}
-          {(activeDetour && plannerMinimized && selectedChoice ? [selectedChoice]
+          {(navigationStarted ? selectedChoice ? [selectedChoice] : []
+            : activeDetour && plannerMinimized && selectedChoice ? [selectedChoice]
             : [...routeChoices.filter((choice) => choice !== selectedChoice), ...(selectedChoice ? [selectedChoice] : [])]).map(({ route, id, color, shared }) => {
             const isSelected = route === selectedRoute;
             const isDirect = route.mode === "direct";
+            const coordinates = navigationStarted && isSelected && remainingNavigationRoute
+              ? remainingNavigationRoute : route.coordinates;
+            if (coordinates.length < 2) return null;
 
             return (
               <MapRoute
                 key={`${id}-${route.mode}-${isSelected}`}
                 id={id}
-                coordinates={route.coordinates}
+                coordinates={coordinates}
                 color={isDirect ? "#fbbf24" : color}
                 width={isSelected ? 7 : shared ? 6 : 4}
                 opacity={isSelected || shared ? 1 : 0.7}
@@ -1674,7 +1715,9 @@ export default function ConvoyMap() {
             <MapMarker longitude={myLocation.lng} latitude={myLocation.lat} anchor="center">
               <MarkerContent>
                 {!navigationStarted && <MemberSpeedLabel speed={liveFix?.speed ?? null} stale={stale} />}
-                <CurrentLocationMarker heading={navigationStarted ? null : myLocation.heading} precise={Boolean(liveFix)} />
+                <CurrentLocationMarker
+                  heading={navigationStarted && followHeadingRef.current !== null ? 0 : myLocation.heading}
+                  precise={Boolean(liveFix)} />
               </MarkerContent>
               {!navigationStarted && <MarkerPopup className="min-w-[170px]">
                 <div className="space-y-1">

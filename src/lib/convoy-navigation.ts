@@ -39,6 +39,26 @@ export function buildNavigationPath(route: RouteOption): NavigationPath {
   return { coordinates: route.coordinates, cumulative, length, distance: route.distance };
 }
 
+/** Return the section ahead of the current position for an in-progress route. */
+export function remainingRouteCoordinates(path: NavigationPath, progressMeters: number): RouteCoordinate[] {
+  if (path.coordinates.length < 2) return path.coordinates;
+  if (progressMeters <= 0 || path.distance <= 0) return path.coordinates;
+
+  const progress = Math.min(progressMeters, path.distance) / path.distance * path.length;
+  if (progress >= path.length) return [path.coordinates[path.coordinates.length - 1]];
+
+  let segment = 1;
+  while (segment < path.cumulative.length - 1 && path.cumulative[segment] <= progress) segment += 1;
+  const segmentLength = path.cumulative[segment] - path.cumulative[segment - 1];
+  const fraction = segmentLength > 0 ? (progress - path.cumulative[segment - 1]) / segmentLength : 0;
+  const start = path.coordinates[segment - 1];
+  const end = path.coordinates[segment];
+  const longitudeDelta = ((end[0] - start[0] + 540) % 360) - 180;
+  const longitude = ((start[0] + longitudeDelta * fraction + 180) % 360 + 360) % 360 - 180;
+  const position: RouteCoordinate = [longitude, start[1] + (end[1] - start[1]) * fraction];
+  return [position, ...path.coordinates.slice(segment)];
+}
+
 /** Project a GPS fix onto the route, using the last progress to resolve nearby crossings. */
 export function projectRouteProgress(
   path: NavigationPath,
